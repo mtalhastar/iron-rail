@@ -7,7 +7,7 @@ Build plan and phase checklist: [PLAN.md](PLAN.md). Read it before picking up "n
 ## Stack and commands
 - Three.js 0.187, Rapier physics (`@dimforge/rapier3d-compat`), `postprocessing`, Vite 8, TypeScript. No framework, no backend.
 - `npm run dev` (Vite dev server), `npm run build` (type-check with `tsc --noEmit`, then `vite build` to `dist/`), `npm run preview`.
-- Hosted on Vercel as a static Vite site (project `iron-rail`). GitHub: `mtalhastar/iron-rail`.
+- Live: https://iron-rail.vercel.app (Vercel project `iron-rail` on the mtalhastar account, deployed with `vercel deploy --prod --yes` from this folder; not yet linked to GitHub auto-deploys). Repo remote: `git@github.com:mtalhastar/iron-rail.git` (private).
 
 ## Layout
 - `src/main.ts`: boot sequence (loading bar steps), wiring, the main loop. Exposes `window.__game = { player, ai, input, weapons, scene, rend, built, camera, world }` for debugging and tests.
