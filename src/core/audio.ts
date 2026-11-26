@@ -1,3 +1,4 @@
+import { Footsteps, type Surface } from './footsteps';
 /** Synthesized sounds, no asset files needed. Replace with real samples later. */
 class AudioBus {
   ctx?: AudioContext;
@@ -31,24 +32,23 @@ class AudioBus {
   pin() { this.tone(1800, 0.05, 0.2, 'triangle'); }
   bounce() { this.tone(700, 0.05, 0.15, 'triangle', 300); }
   explosion() { this.noise(1.2, 900, 0.5, 1.4, 'lowpass', 60); this.tone(60, 0.8, 0.9, 'sine', 25); }
-  /** Where the player's ears are, for distance-scaled world sounds (guard footsteps). */
-  listener?: { x: number; y: number; z: number };
-  /** Footstep: a gravel crunch (filtered noise) plus a soft heel thud. v = 0..1 loudness. */
-  step(v: number, run = false) {
-    if (v < 0.01) return;
-    const c = this.ensure(), t = c.currentTime, dur = run ? 0.11 : 0.08, n = Math.floor(c.sampleRate * dur), buf = c.createBuffer(1, n, c.sampleRate), d = buf.getChannelData(0);
-    for (let i = 0; i < n; i++) { const e = i / n; d[i] = (Math.random() * 2 - 1) * Math.pow(1 - e, 3) * (Math.random() < 0.12 ? 1.6 : 1); } // grainy: little stones
-    const src = c.createBufferSource(); src.buffer = buf; src.playbackRate.value = 0.85 + Math.random() * 0.3;
-    const f = c.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 900 + Math.random() * 900; f.Q.value = 0.9;
-    const g = c.createGain(); g.gain.value = 0.32 * v; src.connect(f).connect(g).connect(c.destination); src.start(t);
-    const o = c.createOscillator(), og = c.createGain(); o.type = 'sine'; o.frequency.setValueAtTime(run ? 95 : 80, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.07);
-    og.gain.setValueAtTime(0.0001, t); og.gain.exponentialRampToValueAtTime(0.28 * v, t + 0.008); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
-    o.connect(og).connect(c.destination); o.start(t); o.stop(t + 0.1);
+  /** The player (position + facing), for distance and left/right of world sounds such as guard footsteps. */
+  listener?: { pos: { x: number; y: number; z: number }; yaw: number };
+  /** What the ground is made of at a point (set from the level at start-up). */
+  surfaceAt: (x: number, y: number, z: number) => Surface = () => 'gravel';
+  private feet?: Footsteps;
+  /** Build the footstep bank (call from a user gesture, e.g. DEPLOY, so there is no hitch mid-game). */
+  initFootsteps() { if (!this.feet) this.feet = new Footsteps(this.ensure()); }
+  /** The player's own step. v = 0..1 loudness. */
+  step(v: number, run = false, surface?: Surface) {
+    if (v < 0.01) return; this.initFootsteps();
+    const p = this.listener?.pos; this.feet!.play(surface ?? (p ? this.surfaceAt(p.x, p.y, p.z) : 'gravel'), run, v);
   }
-  /** Footstep from somewhere in the world: quieter with distance, silent beyond `range` metres. */
-  stepAt(p: { x: number; z: number }, run: boolean, range = 22) {
-    const l = this.listener; if (!l) return; const d = Math.hypot(p.x - l.x, p.z - l.z); if (d > range) return;
-    this.step(Math.pow(1 - d / range, 1.6) * (run ? 0.55 : 0.35), run);
+  /** A step somewhere in the world: quieter with distance, panned left/right relative to where the player faces. */
+  stepAt(p: { x: number; y: number; z: number }, run: boolean, range = 22) {
+    const l = this.listener; if (!l || !this.feet) return; const dx = p.x - l.pos.x, dz = p.z - l.pos.z, d = Math.hypot(dx, dz); if (d > range) return;
+    const pan = d > 0.1 ? ((dx * Math.cos(l.yaw) - dz * Math.sin(l.yaw)) / d) * 0.8 : 0;
+    this.feet.play(this.surfaceAt(p.x, p.y, p.z), run, Math.pow(1 - d / range, 1.6) * (run ? 0.55 : 0.38), pan);
   }
   zoom() { this.noise(0.15, 1000, 1, 0.1, 'bandpass', 2500); }
 }

@@ -8,7 +8,7 @@ import { Dummy, type Hittable } from './weapons/targets';
 import { NavGrid } from './ai/nav';
 import { AIDirector } from './ai/director';
 import { Pickups } from './world/pickups';
-import { buildLevel, type LevelDef } from './world/levelBuilder';
+import { buildLevel, makeSurfaceMap, type LevelDef } from './world/levelBuilder';
 import { Editor } from './editor/editor';
 import { loadAssets } from './ai/characters';
 import { Mission } from './mission/mission';
@@ -77,7 +77,7 @@ async function boot() {
     btns.forEach(b => (b.onclick = e => { e.stopPropagation(); pick(b.dataset.v!); paint(); })); paint(); return paint;
   };
   seg('diffSeg', () => difficulty, v => setDifficulty(v as Difficulty));
-  barks.setListener(player.pos); audio.listener = player.pos;
+  barks.setListener(player.pos); audio.listener = player; audio.surfaceAt = makeSurfaceMap(level);
   seg('voiceSeg', () => (barks.enabled ? 'on' : 'off'), v => barks.setEnabled(v === 'on'));
   seg('musicSeg', () => (music.enabled ? 'on' : 'off'), v => music.setEnabled(v === 'on'));
   const paintQ = seg('qualSeg', () => (rend.auto ? 'auto' : rend.quality), v => rend.setQuality(v as any));
@@ -89,7 +89,7 @@ async function boot() {
   if (input.touch) document.body.classList.add('touch');
   const touch = setupTouch(input, { cycleWeapon: () => weapons.cycleWeapon() });
   document.addEventListener('pointerlockchange', () => {
-    if (input.locked) music.start(); // first DEPLOY is the user gesture browsers need for audio
+    if (input.locked) { music.start(); audio.initFootsteps(); } // first DEPLOY is the user gesture browsers need for audio
     if (input.locked && !started) { started = true; document.body.classList.add('started'); }
     if (!input.locked) barks.stop();
     showMenu(); touch?.show(input.locked && player.health > 0);
@@ -101,7 +101,7 @@ async function boot() {
     if (e.code === 'F3') { e.preventDefault(); fpsEl.classList.toggle('on'); }
     if (e.code === 'F2') { input.unlock(); editor.toggle(); }
   });
-  (window as any).__game = { player, ai, input, weapons, pickups, scene, rend, built, camera, world, mission, music };
+  (window as any).__game = { player, ai, input, weapons, pickups, scene, rend, built, camera, world, mission, music, audio };
   weapons['view'].visible = false; // no gun floating in the flyover
   document.getElementById('ctrlBtn')!.onclick = e => { e.stopPropagation(); document.body.classList.toggle('showctrl'); };
   await say('Ready'); status.style.display = 'none'; showMenu();

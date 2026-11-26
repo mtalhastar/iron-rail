@@ -86,7 +86,7 @@ export class Player {
       const desiredL = atTop && f > 0 ? { x: lad.inward.x * 2.4 * dt + (lad.inward.x ? 0 : cx), y: 0, z: lad.inward.z * 2.4 * dt + (lad.inward.z ? 0 : cz) } : { x: cx, y: climb * dt, z: cz };
       this.cc.computeColliderMovement(this.col, desiredL); const ml = this.cc.computedMovement();
       this.pos.x += ml.x; this.pos.y += ml.y; this.pos.z += ml.z;
-      if (Math.abs(ml.y) > 1e-4) { this.rungAcc += Math.abs(ml.y); if (this.rungAcc > 0.3) { this.rungAcc = 0; audio.step(0.22); } }
+      if (Math.abs(ml.y) > 1e-4) { this.rungAcc += Math.abs(ml.y); if (this.rungAcc > 0.3) { this.rungAcc = 0; audio.step(0.3, false, 'metal'); } }
       if (this.cc.computedGrounded() && f <= 0) this.climbing = false; // stepped off at the bottom
       this.grounded = false; this.moving = f !== 0; this.sprinting = false;
       this.body.setNextKinematicTranslation({ x: this.pos.x, y: this.pos.y + this.height / 2, z: this.pos.z }); this.world.step();

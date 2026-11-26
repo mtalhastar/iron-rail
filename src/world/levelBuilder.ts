@@ -4,6 +4,7 @@ import { Batch } from './batch';
 import { buildProp, type PropDef, type GlowDef } from './props';
 import { material, tex, type TexName } from './textures';
 import { addShadowZone } from './lighting';
+import type { Surface } from '../core/footsteps';
 
 export interface Opening { side: 'n' | 's' | 'e' | 'w'; at: number; w: number; }
 export interface InnerWall { x1: number; z1: number; x2: number; z2: number; doors?: { at: number; w: number }[]; }
@@ -141,3 +142,15 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
 }
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 function mergeWire(g: THREE.BufferGeometry[]) { return mergeGeometries(g.map(x => { x.deleteAttribute('normal'); return x.toNonIndexed(); }).map(x => { x.computeVertexNormals(); return x; }))!; }
+
+/** Ground material under a point, for footsteps. Later ground patches sit on top of earlier ones. */
+export function makeSurfaceMap(level: LevelDef): (x: number, y: number, z: number) => Surface {
+  const kind = (t: TexName): Surface => (t === 'asphalt' || t === 'concrete' ? 'hard' : t === 'grass' ? 'grass' : t === 'wood' ? 'wood' : 'gravel');
+  const patches = level.ground.map((g, i) => ({ g, i })).sort((a, b) => b.g.y - a.g.y || b.i - a.i).map(({ g }) => g);
+  return (x, y, z) => {
+    if (y > 1.2) return level.towers.some(t => Math.abs(x - t.x) < 1.9 && Math.abs(z - t.z) < 1.9) ? 'wood' : 'metal'; // tower decks; anything else up high is a container or wagon roof
+    for (const b of level.buildings) if (!b.open && Math.abs(x - b.x) < b.w / 2 && Math.abs(z - b.z) < b.d / 2) return 'hard';
+    for (const g of patches) if (Math.abs(x - g.x) < g.w / 2 && Math.abs(z - g.z) < g.d / 2) return kind(g.tex);
+    return Math.abs(x) < 100 && Math.abs(z) < 70 ? 'gravel' : 'grass';
+  };
+}
