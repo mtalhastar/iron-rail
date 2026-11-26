@@ -1,0 +1,39 @@
+# Operation Iron Rail: project context
+
+First-person stealth shooter in the browser. Mission: sneak into a coastal freight yard at dusk, disable the cameras at the security terminal, take the ignition codes from the dispatch desk, start the supply truck in the east bay. Optional: kill the north-tower sniper. 14 guards, map about 250 x 180 m.
+
+Build plan and phase checklist: [PLAN.md](PLAN.md). Read it before picking up "next steps".
+
+## Stack and commands
+- Three.js 0.187, Rapier physics (`@dimforge/rapier3d-compat`), `postprocessing`, Vite 8, TypeScript. No framework, no backend.
+- `npm run dev` (Vite dev server), `npm run build` (type-check with `tsc --noEmit`, then `vite build` to `dist/`), `npm run preview`.
+- Hosted on Vercel as a static Vite site (project `iron-rail`). GitHub: `mtalhastar/iron-rail`.
+
+## Layout
+- `src/main.ts`: boot sequence (loading bar steps), wiring, the main loop. Exposes `window.__game = { player, ai, input, weapons, scene, rend, built, camera, world }` for debugging and tests.
+- `src/core`: `input.ts` (keyboard/mouse; pointer lock on desktop, `lock()`/`unlock()` fake it on touch), `render.ts` (renderer, sky, sun, quality presets, shadow texel snapping), `physics.ts`, `audio.ts` (all sounds synthesized with WebAudio, no files), `noise.ts` (sound events guards can hear).
+- `src/player/player.ts`: kinematic capsule controller with stand/crouch/prone, lean, jump.
+- `src/weapons`: `defs.ts` (stats), `weaponSystem.ts` (hitscan, recoil, spread, reload, ADS, grenades, binoculars, HUD), `gunModels.ts` (guns built from curved side profiles, see below), `fx.ts`, `grenade.ts`, `targets.ts` (`Hittable` interface + practice dummies).
+- `src/ai`: `guard.ts` (state machine patrol/suspicious/combat/search/dead), `director.ts` (squad, alarm, shooting tokens, reinforcements), `perception.ts`, `nav.ts` (grid navmesh baked from physics), `camera.ts` (security cameras), `characters.ts` (loads `public/models/soldier.glb`, a rigged Mixamo character; `guard.glb` overrides it if present).
+- `src/world`: `levelBuilder.ts` builds everything from `public/level/iron-rail.json`; `batch.ts` merges static geometry per material (few draw calls); `props.ts` (all prop types); `textures.ts` (procedural canvas textures, no downloads); `pickups.ts` (army crates, ammo drops); `lighting.ts` (shadow zones halve detection speed).
+- `src/mission/mission.ts`: objectives, markers, radio lines, map (M), win screen and rank.
+- `src/ui/touch.ts`: on-screen controls, active only when `(pointer: coarse)` matches. Buttons send synthetic `KeyboardEvent`s so every key handler works; stick holds WASD; drags add to `input.dx/dy`.
+- `src/editor/editor.ts`: top-down level editor (F2, or `?edit`). "Test" saves to localStorage and reloads with `?local=1`.
+- `tools/gen_level.py`: generator for the level JSON.
+
+## Conventions
+- Dense one-line-heavy style; keep new code consistent with it.
+- Static level geometry goes through `Batch` (merged per material). Do not add per-object meshes for static props.
+- Guns, soldiers and dummies must not look like boxes: use `gunModels.ts` helpers (`slab` = rounded outline extruded with bevel, `tube`, `ridged` lathe). Every gun points down -Z, bore on y = 0, `userData.muzzleU` = muzzle distance.
+- Ground layers in the level JSON are flat planes a few mm apart. `levelBuilder.ts` gives each its own height (rank x 1.5 mm) and polygon offset; keep that when adding ground patches or they z-fight (flicker).
+- Desktop uses `logarithmicDepthBuffer`; touch devices do not (too slow on mobile GPUs) and rely on the polygon offsets.
+- Scope rules from the plan: models < 20k tris, 1K to 2K textures, CC0 assets preferred. Extras go to a "Mission 2" list rather than this mission.
+
+## Testing without a GPU
+Headless Chromium works with `--use-angle=swiftshader --enable-unsafe-swiftshader` (Playwright with a cached `chromium_headless_shell`). Pointer lock is unavailable there: hide `#menu`, set `__game.input.locked = true` to run the player and weapons, or leave it false and move `__game.camera` by hand for still shots (AI only updates while locked). Mobile emulation (`isMobile`, `hasTouch`) turns on the touch controls. Swiftshader's depth buffer is more precise than real GPUs, so z-fighting does not reproduce there; check flicker on real hardware.
+
+## Controls (desktop)
+WASD, Shift sprint, C crouch, Z prone, Space jump, Q/E lean, LMB fire, RMB aim, R reload, 1-4 weapons, hold G grenade, F or click to open crates, B binoculars, M map, O graphics quality, F2 editor, V AI debug paths, K disable cameras (debug), Esc pause.
+
+## Status
+See PLAN.md. Open items: AI tuning (needs play-testing), real audio samples (sounds are synthesized), bundle is one ~1 MB chunk (could code-split three/rapier).
