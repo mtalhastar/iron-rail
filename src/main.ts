@@ -14,6 +14,9 @@ import { loadAssets } from './ai/characters';
 import { Mission } from './mission/mission';
 import { setupTouch } from './ui/touch';
 import { music } from './core/music';
+import { Ambience } from './core/ambience';
+import { BodySounds } from './core/body';
+import { lightLevel } from './world/lighting';
 import { barks } from './ai/barks';
 import { audio } from './core/audio';
 import { Hud, setStyle, setText } from './ui/hud';
@@ -58,11 +61,12 @@ async function boot() {
   ai.reinforcementSpawns = level.reinforcements;
   ai.onGuardDeath = g => pickups.drop(g.pos, 30);
   const mission = new Mission(scene, camera, player, ai, weapons, level, built.terminals);
-  player.hurt = d => { player.health = Math.max(0, player.health - d); vigT = 0.5; };
+  player.hurt = (d, from) => { player.health = Math.max(0, player.health - d); vigT = 0.5; if (from) hud.damage(from); player.pitch += 0.01 + Math.random() * 0.012; player.yaw += (Math.random() - 0.5) * 0.02; };
 
   const menu = document.getElementById('menu')!, vig = document.getElementById('vig')!, hudEl = document.getElementById('hud')!;
   const alarmEl = document.getElementById('alarm')!, detect = document.getElementById('detect')!, deadEl = document.getElementById('dead')!;
   const fpsEl = document.getElementById('fps')!, toastEl = document.getElementById('toast')!, hud = new Hud();
+  let ambience: Ambience | undefined, body: BodySounds | undefined;
   let vigT = 0, started = false, toastT: ReturnType<typeof setTimeout> | undefined;
   const toast = (msg: string) => { toastEl.textContent = msg; toastEl.style.opacity = '1'; clearTimeout(toastT); toastT = setTimeout(() => (toastEl.style.opacity = '0'), 2600); };
 
@@ -89,7 +93,13 @@ async function boot() {
   if (input.touch) document.body.classList.add('touch');
   const touch = setupTouch(input, { cycleWeapon: () => weapons.cycleWeapon() });
   document.addEventListener('pointerlockchange', () => {
-    if (input.locked) { music.start(); audio.initFootsteps(); } // first DEPLOY is the user gesture browsers need for audio
+    if (input.locked) { // first DEPLOY is the user gesture browsers need for audio
+      music.start(); audio.initFootsteps();
+      if (!ambience) {
+        ambience = new Ambience({ coastZ: 90, hums: level.props.filter(p => p.t === 'tank').map(p => ({ x: p.x, y: 0, z: p.z })), radios: () => ai.guards.filter(g => !g.dead && !g.route.length).map(g => g.pos) });
+        body = new BodySounds(); weapons.onBlast = a => body?.deafen(a);
+      }
+    }
     if (input.locked && !started) { started = true; document.body.classList.add('started'); }
     if (!input.locked) barks.stop();
     showMenu(); touch?.show(input.locked && player.health > 0);
@@ -146,6 +156,10 @@ async function boot() {
       setStyle(detect.firstElementChild as HTMLElement, 'border-bottom-color', th.level < 50 ? '#ffc24a' : th.level < 100 ? '#ff9a2f' : '#ff4a3d');
     } else setStyle(detect, 'opacity', '0');
     hud.update(player.yaw, weapons.spreadNow, player.health, player.stance, player.sprinting);
+    // how visible you are: same factors the guards use (light, stance, movement)
+    const vis = Math.min(1, lightLevel(player.pos) * (player.stance === 'stand' ? 1 : player.stance === 'crouch' ? 0.55 : 0.3) * (player.sprinting ? 1.25 : player.moving ? 1 : 0.7) / 1.25);
+    hud.update2(dt, vis, player.pos.x, player.pos.z, player.yaw);
+    if (started) { if (playing) ambience?.update(dt); body?.update(dt, { exertion: 1 - player.stamina, holding: weapons.holdingBreath, gasp: weapons.consumeGasp(), health: player.health, alive }); }
     music.setIntensity(!alive || mission.won ? 0 : ai.alarm ? 1 : th ? 0.25 + Math.min(1, th.level / 100) * 0.5 : 0);
     rend.render(dt, started ? player.pos : yard); // keep the shadow area over the yard during the flyover
     input.endFrame();

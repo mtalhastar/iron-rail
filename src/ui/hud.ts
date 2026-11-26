@@ -16,6 +16,8 @@ export class Hud {
   private ticks = [...document.querySelectorAll('#cross i')] as HTMLElement[];
   private hp = document.getElementById('hpnum')!; private hpBar = document.getElementById('health')!; private hpFill = document.querySelector('#health i') as HTMLElement;
   private stance = document.getElementById('stance')!;
+  private visTxt = document.getElementById('vistxt')!; private visFill = document.querySelector('#visbar i') as HTMLElement;
+  private arcs: { el: HTMLElement; from: { x: number; z: number }; t: number }[] = [];
   private readonly PX = 2; // compass pixels per degree
   constructor() {
     // three copies of 0..345 so the strip can scroll seamlessly
@@ -23,6 +25,23 @@ export class Hud {
     let html = '';
     for (let k = -1; k <= 1; k++) for (let d = 0; d < 360; d += 15) { const n = names[d]; html += `<span class="${n && n.length === 1 ? 'c' : ''}" style="left:${(d + k * 360) * this.PX}px">${n ?? '·'}</span>`; }
     this.strip.innerHTML = html;
+  }
+  /** Someone hit the player from `from`: a red arc that keeps pointing at them while it fades. */
+  damage(from: { x: number; z: number }) {
+    let a = this.arcs.find(x => x.t <= 0); if (!a) { if (this.arcs.length >= 4) a = this.arcs[0]; else { const el = document.createElement('div'); el.className = 'arc'; document.getElementById('dmgarcs')!.appendChild(el); a = { el, from: { x: 0, z: 0 }, t: 0 }; this.arcs.push(a); } }
+    a.from = { x: from.x, z: from.z }; a.t = 1.4;
+  }
+  /** vis: 0 (hidden) .. 1 (fully exposed); px/pz: player position for the damage arcs */
+  update2(dt: number, vis: number, px: number, pz: number, yaw: number) {
+    setStyle(this.visFill, 'width', `${Math.round(vis * 100)}%`);
+    const lvl = vis < 0.3 ? 0 : vis < 0.6 ? 1 : 2;
+    setStyle(this.visFill, 'background', ['#5dd66a', '#ffc24a', '#ff4a3d'][lvl]); setText(this.visTxt, ['HIDDEN', 'PARTIAL', 'EXPOSED'][lvl]); setStyle(this.visTxt, 'color', ['#5dd66a', '#ffc24a', '#ff4a3d'][lvl]);
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    for (const a of this.arcs) {
+      if (a.t <= 0) { setStyle(a.el, 'opacity', '0'); continue; } a.t -= dt;
+      const dx = a.from.x - px, dz = a.from.z - pz, ang = Math.atan2(dx * Math.cos(yaw) - dz * Math.sin(yaw), dx * fx + dz * fz);
+      setStyle(a.el, 'transform', `rotate(${ang.toFixed(3)}rad)`); setStyle(a.el, 'opacity', Math.min(1, a.t).toFixed(2));
+    }
   }
   /** yaw: player yaw (radians, 0 = looking toward -Z = north on the map). spread: weapon spread in radians. */
   update(yaw: number, spread: number, health: number, stance: string, sprinting: boolean) {

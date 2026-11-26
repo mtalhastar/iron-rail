@@ -56,7 +56,7 @@ export function render(rate: number, surface: Surface, run: boolean): Float32Arr
 
 export class Footsteps {
   private bank = new Map<string, AudioBuffer[]>(); private foot = 0;
-  constructor(private ctx: AudioContext) {
+  constructor(private ctx: AudioContext, private dest: AudioNode) {
     for (const s of SURFACES) for (const run of [false, true]) {
       const list: AudioBuffer[] = [];
       for (let v = 0; v < VARIANTS; v++) { const data = render(ctx.sampleRate, s, run), b = ctx.createBuffer(1, data.length, ctx.sampleRate); b.copyToChannel(data as Float32Array<ArrayBuffer>, 0); list.push(b); }
@@ -72,6 +72,6 @@ export class Footsteps {
     src.playbackRate.value = (left ? 0.97 : 1.03) * (0.96 + Math.random() * 0.08); // the two feet never land identically
     p.pan.value = pan ?? (left ? -0.12 : 0.12);
     g.gain.value = vol * (surface === 'metal' ? 0.6 : 1);
-    src.connect(g).connect(p).connect(c.destination); src.start(c.currentTime + Math.random() * 0.012);
+    src.connect(g).connect(p).connect(this.dest); src.start(c.currentTime + Math.random() * 0.012);
   }
 }

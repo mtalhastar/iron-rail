@@ -21,7 +21,9 @@ export class Player {
   private vy = 0; private grounded = false; private strideAcc = 0; private airT = 0;
   private eye = STANCE.stand.eye; private lean = 0;
   sens = 1; health = 100;
-  hurt?: (dmg: number) => void = (d) => { this.health = Math.max(0, this.health - d); };
+  /** 0..1. Sprinting drains it; run it to zero and you can't sprint until it is back above 0.35. */
+  stamina = 1; private winded = false;
+  hurt?: (dmg: number, from?: THREE.Vector3) => void = (d) => { this.health = Math.max(0, this.health - d); };
   private body: RAPIER.RigidBody; col: RAPIER.Collider; private cc: RAPIER.KinematicCharacterController;
   private height = STANCE.stand.height;
   get heightNow() { return this.height; }
@@ -69,7 +71,9 @@ export class Player {
     const f = (input.down('KeyW') ? 1 : 0) - (input.down('KeyS') ? 1 : 0);
     const r = (input.down('KeyD') ? 1 : 0) - (input.down('KeyA') ? 1 : 0);
     this.moving = f !== 0 || r !== 0;
-    this.sprinting = this.moving && f > 0 && this.stance === 'stand' && input.down('ShiftLeft');
+    if (this.stamina <= 0.02) this.winded = true; else if (this.stamina > 0.35) this.winded = false;
+    this.sprinting = this.moving && f > 0 && this.stance === 'stand' && input.down('ShiftLeft') && !this.winded && !this.climbing;
+    this.stamina = Math.min(1, Math.max(0, this.stamina + (this.sprinting ? -dt / 7 : dt * (this.moving ? 0.1 : 0.2))));
     const speed = this.sprinting ? SPRINT : STANCE[this.stance].speed;
     const len = Math.hypot(f, r) || 1;
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);

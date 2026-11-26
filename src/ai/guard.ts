@@ -218,7 +218,7 @@ export class Guard implements Hittable {
     const from = this.eye.clone().add(new THREE.Vector3(-Math.cos(this.yaw) * -0.1, -0.35, 0)); // roughly the gun
     const aim = p.pos.clone().addScaledVector(p.vel, 0.2); aim.y += p.heightNow * 0.6;
     const hitP = Math.random() < hit;
-    if (hitP) p.hurt?.(DIFF.dmg); else { const a = Math.random() * 6.28; aim.x += Math.cos(a) * (0.6 + Math.random() * 1.2); aim.z += Math.sin(a) * (0.6 + Math.random() * 1.2); aim.y += (Math.random() - 0.3) * 1.2; }
+    if (hitP) p.hurt?.(DIFF.dmg, this.pos.clone()); else { const a = Math.random() * 6.28; aim.x += Math.cos(a) * (0.6 + Math.random() * 1.2); aim.z += Math.sin(a) * (0.6 + Math.random() * 1.2); aim.y += (Math.random() - 0.3) * 1.2; }
     this.tracer.geometry.setFromPoints([from, aim]); this.tracerT = 0.06; this.flash = 0.05; if (!this.rig) this.armR.rotation.x -= 0.1;
     if (this.burst <= 0) {
       this.burstGap = 1.2 + Math.random() * 0.8;

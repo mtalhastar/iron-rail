@@ -22,7 +22,7 @@ class Music {
   start() {
     if (this.ctx) { this.applyEnabled(); return; }
     const c = (this.ctx = audio.context);
-    this.master = c.createGain(); this.master.gain.value = 0; this.master.connect(c.destination);
+    this.master = c.createGain(); this.master.gain.value = 0; this.master.connect(audio.out);
     // gentle compression keeps the layers glued and stops peaks when guns fire over the music
     const comp = c.createDynamicsCompressor(); comp.threshold.value = -24; comp.ratio.value = 3; comp.connect(this.master);
     const bus = c.createGain(); bus.gain.value = 1; bus.connect(comp);

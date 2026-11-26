@@ -50,6 +50,10 @@ button{font:inherit;color:inherit}
 #health{height:6px;background:#ffffff1a;border-radius:3px;overflow:hidden}
 #health i{display:block;height:100%;width:100%;background:linear-gradient(90deg,#d9e6d0,#ffffff);border-radius:3px;transition:width .15s,background .3s}
 #health.low i{background:linear-gradient(90deg,#ff4a3d,#ff8a6a)}
+#visbar{height:4px;background:#ffffff1a;border-radius:2px;overflow:hidden}#visbar i{display:block;height:100%;width:0;border-radius:2px;transition:width .2s,background .3s}
+#vistxt{letter-spacing:.15em;font-size:10px}
+#dmgarcs .arc{position:absolute;left:50%;top:50%;width:68vh;height:68vh;margin:-34vh;border-radius:50%;border:5px solid transparent;border-top-color:#ff3a2a;opacity:0;filter:drop-shadow(0 0 6px #ff3a2a)}
+.touch #visbar{height:3px}.touch #vistxt{font-size:8px}
 #stance{margin-top:8px;font:600 11px var(--mono);letter-spacing:.2em;text-transform:uppercase;color:var(--dim)}
 #stance b{color:var(--ink)}
 
@@ -157,10 +161,10 @@ body.touch{touch-action:none;-webkit-user-select:none;user-select:none}
   <div id="alarm">ALARM · REINFORCEMENTS INBOUND</div>
   <div id="fps"></div>
   <div id="cross"><i></i><i></i><i></i><i></i><b></b></div><div id="hit"></div><div id="detect"><b></b></div><div id="reload">RELOADING</div>
-  <div id="vitals" class="panel"><div class="row"><span>HEALTH</span><span id="hpnum">100</span></div><div id="health"><i></i></div><div id="stance"></div></div>
+  <div id="vitals" class="panel"><div class="row"><span>HEALTH</span><span id="hpnum">100</span></div><div id="health"><i></i></div><div class="row" style="margin:9px 0 5px"><span>VISIBILITY</span><span id="vistxt">HIDDEN</span></div><div id="visbar"><i></i></div><div id="stance"></div></div>
   <div id="hudr" class="panel"><div id="weapon"></div><div id="ammo"></div><div id="slots"></div><div id="nades"></div></div>
   <div id="radio" class="panel"></div><div id="prompt" class="panel"></div><div id="prompt2" class="panel"></div><div id="hold"><i></i></div><div id="toast" class="panel"></div><div id="bark"></div>
-  <div id="binos"></div><div id="vig"></div>
+  <div id="binos"></div><div id="vig"></div><div id="dmgarcs"></div>
 </div>
 <canvas id="map"></canvas>
 <div id="win" class="screen"><h1>MISSION COMPLETE</h1><div class="sub">The truck is through the gate. Echo out.</div><div id="stats"></div><button class="btn" onclick="location.reload()">PLAY AGAIN</button></div>
@@ -190,6 +194,7 @@ body.touch{touch-action:none;-webkit-user-select:none;user-select:none}
       <span><i class="key">W</i><i class="key">S</i></span><span>Climb tower ladders up / down (face the ladder)</span>
       <span><i class="key">Q</i><i class="key">E</i></span><span>Lean around cover</span>
       <span><i class="key">LMB</i><i class="key">RMB</i></span><span>Fire / aim down sights</span>
+      <span><i class="key">RMB</i>+<i class="key">Shift</i></span><span>Hold breath to steady your aim (stand still)</span>
       <span><i class="key">1</i>–<i class="key">4</i><i class="key">Wheel</i></span><span>Switch weapon</span>
       <span><i class="key">R</i></span><span>Reload</span>
       <span><i class="key">G</i></span><span>Hold to aim a grenade, release to throw</span>
@@ -198,7 +203,7 @@ body.touch{touch-action:none;-webkit-user-select:none;user-select:none}
       <span><i class="key">M</i></span><span>Map</span>
       <span><i class="key">Esc</i></span><span>Pause</span>
     </div>
-    <div class="note">You start with a suppressed pistol. Rifles, SMG, shotgun and grenades are in army crates, and downed guards drop their rifle. Loud guns bring the whole yard. <span style="opacity:.7">F3 shows FPS.</span></div>
+    <div class="note">You start with a suppressed pistol. Rifles, SMG, shotgun and grenades are in army crates, and downed guards drop their rifle. Loud guns bring the whole yard. Sprinting tires you out; the visibility meter shows how easy you are to spot. <span style="opacity:.7">F3 shows FPS.</span></div>
   </div>
 </div></div>
 <script type="module" src="/src/main.ts"></script>

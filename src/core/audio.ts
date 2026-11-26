@@ -4,7 +4,18 @@ class AudioBus {
   ctx?: AudioContext;
   /** shared context (the music uses it too) */
   get context() { return this.ensure(); }
-  private ensure() { if (!this.ctx) this.ctx = new AudioContext(); if (this.ctx.state === 'suspended') this.ctx.resume(); return this.ctx; }
+  private bus?: GainNode; muffle?: BiquadFilterNode;
+  private ensure() {
+    if (!this.ctx) {
+      this.ctx = new AudioContext();
+      // every sound goes through one bus with a low-pass, so low health or a nearby blast can muffle the whole world
+      this.bus = this.ctx.createGain(); this.muffle = this.ctx.createBiquadFilter(); this.muffle.type = 'lowpass'; this.muffle.frequency.value = 20000; this.muffle.Q.value = 0.5;
+      this.bus.connect(this.muffle).connect(this.ctx.destination);
+    }
+    if (this.ctx.state === 'suspended') this.ctx.resume(); return this.ctx;
+  }
+  /** The shared output every sound should connect to (instead of ctx.destination). */
+  get out() { this.ensure(); return this.bus!; }
   private noise(dur: number, freq: number, q: number, vol: number, type: BiquadFilterType = 'lowpass', sweepTo?: number) {
     const c = this.ensure(), n = Math.floor(c.sampleRate * dur), buf = c.createBuffer(1, n, c.sampleRate), d = buf.getChannelData(0);
     for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 2);
@@ -12,14 +23,14 @@ class AudioBus {
     const f = c.createBiquadFilter(); f.type = type; f.frequency.setValueAtTime(freq, c.currentTime); f.Q.value = q;
     if (sweepTo) f.frequency.exponentialRampToValueAtTime(sweepTo, c.currentTime + dur);
     const g = c.createGain(); g.gain.value = vol;
-    src.connect(f).connect(g).connect(c.destination); src.start();
+    src.connect(f).connect(g).connect(this.bus!); src.start();
   }
   private tone(freq: number, dur: number, vol: number, type: OscillatorType = 'square', to?: number) {
     const c = this.ensure(), o = c.createOscillator(), g = c.createGain();
     o.type = type; o.frequency.setValueAtTime(freq, c.currentTime);
     if (to) o.frequency.exponentialRampToValueAtTime(to, c.currentTime + dur);
     g.gain.setValueAtTime(vol, c.currentTime); g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + dur);
-    o.connect(g).connect(c.destination); o.start(); o.stop(c.currentTime + dur);
+    o.connect(g).connect(this.bus!); o.start(); o.stop(c.currentTime + dur);
   }
   rifle(v = 1) { this.noise(0.28, 3500, 0.7, 0.9 * v, 'lowpass', 300); this.tone(110, 0.12, 0.5 * v, 'sawtooth', 40); }
   alarm() { this.tone(880, 0.35, 0.12, 'square', 660); }
@@ -38,7 +49,7 @@ class AudioBus {
   surfaceAt: (x: number, y: number, z: number) => Surface = () => 'gravel';
   private feet?: Footsteps;
   /** Build the footstep bank (call from a user gesture, e.g. DEPLOY, so there is no hitch mid-game). */
-  initFootsteps() { if (!this.feet) this.feet = new Footsteps(this.ensure()); }
+  initFootsteps() { if (!this.feet) this.feet = new Footsteps(this.ensure(), this.bus!); }
   /** The player's own step. v = 0..1 loudness. */
   step(v: number, run = false, surface?: Surface) {
     if (v < 0.01) return; this.initFootsteps();

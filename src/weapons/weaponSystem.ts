@@ -29,6 +29,12 @@ export class WeaponSystem {
   private hitMarkerT = 0; private baseFov = 75;
   /** current spread in radians, read by the crosshair */
   spreadNow = 0;
+  /** Hold breath: aiming + standing still + Shift steadies the aim for up to 4 s, then a gasp and a shaky moment. */
+  holdingBreath = false; private holdT = 0; private breathCd = 0; private gasp = false;
+  consumeGasp() { const g = this.gasp; this.gasp = false; return g; }
+  private swayX = 0; private swayY = 0; private bobT = 0; private driftX = 0; private driftY = 0;
+  /** called with 0..1 when a grenade goes off near the player */
+  onBlast?: (amount: number) => void;
 
   constructor(private scene: THREE.Scene, private world: RAPIER.World, private camera: THREE.PerspectiveCamera, private player: Player, dummies: Map<number, Hittable>) {
     this.dummies = dummies;
@@ -145,7 +151,7 @@ export class WeaponSystem {
       const dist = d.mesh.position.distanceTo(g.p);
       if (dist < 9) d.takeHit(150 * (1 - dist / 9), false);
     }
-    const pd = this.player.pos.distanceTo(g.p); if (pd < 9) this.player.hurt?.(60 * (1 - pd / 9));
+    const pd = this.player.pos.distanceTo(g.p); if (pd < 9) this.player.hurt?.(60 * (1 - pd / 9), g.p.clone()); if (pd < 14) this.onBlast?.(1 - pd / 14);
     this.scene.remove(g.mesh);
   }
 
@@ -156,6 +162,18 @@ export class WeaponSystem {
     if (input.hit('KeyB')) { this.binoculars = !this.binoculars; audio.zoom(); this.aimingGrenade = false; }
     const want = this.binoculars ? 0 : (input.mouseDown(2) && !this.player.sprinting && this.reloading <= 0 && !this.aimingGrenade ? 1 : 0);
     this.ads += (want - this.ads) * Math.min(1, dt * 12);
+    this.breathCd = Math.max(0, this.breathCd - dt);
+    const wantHold = this.ads > 0.5 && input.down('ShiftLeft') && !this.player.moving && this.breathCd <= 0;
+    if (wantHold) { this.holdT += dt; if (this.holdT > 4) { this.holdT = 0; this.breathCd = 2.5; this.gasp = true; } }
+    else if (this.holdT > 0) { if (this.holdT > 1.5) this.gasp = true; this.holdT = 0; this.breathCd = 0.6; }
+    this.holdingBreath = wantHold && this.holdT > 0;
+    // aim drift while aiming down sights: two slow sines, by stance, worse when out of breath, nearly still while holding breath
+    {
+      const t = performance.now() / 1000, st = this.player.stance === 'prone' ? 0.3 : this.player.stance === 'crouch' ? 0.6 : 1;
+      const amp = 0.0042 * st * (1 + (1 - this.player.stamina) * 2.5) * (this.holdingBreath ? 0.12 : this.breathCd > 1 ? 1.8 : 1) * this.ads;
+      const dx = amp * (Math.sin(t * 0.83) * 0.7 + Math.sin(t * 1.9 + 1.3) * 0.3), dy = amp * (Math.cos(t * 0.71) * 0.6 + Math.sin(t * 2.3) * 0.4);
+      this.player.yaw += dx - this.driftX; this.player.pitch += dy - this.driftY; this.driftX = dx; this.driftY = dy;
+    }
 
     const canShoot = !this.binoculars && !this.aimingGrenade && this.reloading <= 0 && this.switchT <= 0 && !this.player.sprinting;
     if (!this.binoculars) {
@@ -199,6 +217,13 @@ export class WeaponSystem {
     m.position.lerpVectors(hip, aim, this.ads); m.position.z += this.viewKick;
     const swap = Math.max(0, this.switchT) / 0.35, rl = this.reloading > 0 ? Math.sin(Math.min(1, (1 - this.reloading / this.w.reloadTime)) * Math.PI) : 0;
     m.position.y -= swap * 0.25 + rl * 0.2; m.rotation.x = this.viewKick * 2 + rl * 0.6; m.rotation.z = rl * 0.3;
+    // inertia: the gun lags behind fast turns; bob follows the stride (much less when aiming)
+    const k = Math.min(1, dt * 9), clamp = (v: number) => Math.max(-0.05, Math.min(0.05, v));
+    this.swayX += (clamp(-input.dx * 0.0008) - this.swayX) * k; this.swayY += (clamp(input.dy * 0.0008) - this.swayY) * k;
+    const moving = this.player.moving && !this.player.climbing; if (moving) this.bobT += dt * (this.player.sprinting ? 12.5 : this.player.stance === 'stand' ? 8.5 : 6);
+    const bamp = (moving ? (this.player.sprinting ? 0.022 : 0.01) : 0.0025) * (1 - this.ads * 0.85), still = 1 - this.ads * 0.7;
+    m.position.x += this.swayX * still + Math.cos(this.bobT) * bamp; m.position.y += this.swayY * still - Math.abs(Math.sin(this.bobT)) * bamp * 0.8 + (moving ? 0 : Math.sin(performance.now() / 900) * 0.002);
+    m.rotation.y = this.swayX * 1.6 * still; m.rotation.z += -this.swayX * 2.2 * still + Math.cos(this.bobT) * bamp * 1.5;
     this.view.visible = !this.binoculars;
     this.flashMesh.visible = this.flashT > 0; this.flashT -= dt;
     this.flashMesh.position.set(m.position.x, m.position.y, m.position.z + m.userData.muzzleZ); this.flashMesh.rotation.z = Math.random() * 6;
