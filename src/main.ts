@@ -13,6 +13,9 @@ import { Editor } from './editor/editor';
 import { loadAssets } from './ai/characters';
 import { Mission } from './mission/mission';
 import { setupTouch } from './ui/touch';
+import { music } from './core/music';
+import { barks } from './ai/barks';
+import { audio } from './core/audio';
 import { Hud, setStyle, setText } from './ui/hud';
 import { difficulty, setDifficulty, type Difficulty } from './ai/config';
 
@@ -74,6 +77,9 @@ async function boot() {
     btns.forEach(b => (b.onclick = e => { e.stopPropagation(); pick(b.dataset.v!); paint(); })); paint(); return paint;
   };
   seg('diffSeg', () => difficulty, v => setDifficulty(v as Difficulty));
+  barks.setListener(player.pos); audio.listener = player.pos;
+  seg('voiceSeg', () => (barks.enabled ? 'on' : 'off'), v => barks.setEnabled(v === 'on'));
+  seg('musicSeg', () => (music.enabled ? 'on' : 'off'), v => music.setEnabled(v === 'on'));
   const paintQ = seg('qualSeg', () => (rend.auto ? 'auto' : rend.quality), v => rend.setQuality(v as any));
   const showMenu = () => {
     const show = !input.locked && player.health > 0 && !editor.active && !mission.won;
@@ -83,7 +89,9 @@ async function boot() {
   if (input.touch) document.body.classList.add('touch');
   const touch = setupTouch(input, { cycleWeapon: () => weapons.cycleWeapon() });
   document.addEventListener('pointerlockchange', () => {
+    if (input.locked) music.start(); // first DEPLOY is the user gesture browsers need for audio
     if (input.locked && !started) { started = true; document.body.classList.add('started'); }
+    if (!input.locked) barks.stop();
     showMenu(); touch?.show(input.locked && player.health > 0);
   });
   const editor = new Editor(level, showMenu);
@@ -93,7 +101,7 @@ async function boot() {
     if (e.code === 'F3') { e.preventDefault(); fpsEl.classList.toggle('on'); }
     if (e.code === 'F2') { input.unlock(); editor.toggle(); }
   });
-  (window as any).__game = { player, ai, input, weapons, scene, rend, built, camera, world, mission };
+  (window as any).__game = { player, ai, input, weapons, scene, rend, built, camera, world, mission, music };
   weapons['view'].visible = false; // no gun floating in the flyover
   document.getElementById('ctrlBtn')!.onclick = e => { e.stopPropagation(); document.body.classList.toggle('showctrl'); };
   await say('Ready'); status.style.display = 'none'; showMenu();
@@ -138,6 +146,7 @@ async function boot() {
       setStyle(detect.firstElementChild as HTMLElement, 'border-bottom-color', th.level < 50 ? '#ffc24a' : th.level < 100 ? '#ff9a2f' : '#ff4a3d');
     } else setStyle(detect, 'opacity', '0');
     hud.update(player.yaw, weapons.spreadNow, player.health, player.stance, player.sprinting);
+    music.setIntensity(!alive || mission.won ? 0 : ai.alarm ? 1 : th ? 0.25 + Math.min(1, th.level / 100) * 0.5 : 0);
     rend.render(dt, started ? player.pos : yard); // keep the shadow area over the yard during the flyover
     input.endFrame();
     if (playing) { const q = rend.autoTune(dt); if (q) { toast(`Graphics lowered to ${q} to keep it smooth (change in the pause menu)`); paintQ(); } }

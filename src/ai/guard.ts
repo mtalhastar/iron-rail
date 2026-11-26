@@ -8,6 +8,7 @@ import { DIFF, VISION } from './config';
 import { lightLevel } from '../world/lighting';
 import type { NavGrid } from './nav';
 import { assets, Rig, makeWorldRifle } from './characters';
+import { barks } from './barks';
 
 export type GState = 'patrol' | 'suspicious' | 'combat' | 'search' | 'dead';
 export interface GuardOpts { x: number; y?: number; z: number; route?: [number, number][]; role?: 'guard' | 'officer' | 'sniper'; yaw?: number; }
@@ -70,6 +71,7 @@ export class Guard implements Hittable {
     if (this.dead) return;
     this.hp -= head ? dmg * 2.5 : dmg; this.mat.emissive.setHex(0xff3322); this.rig?.flash(true); setTimeout(() => { this.mat.emissive.setHex(0); this.rig?.flash(false); }, 90);
     if (this.hp <= 0) { this.die(); return; }
+    if (Math.random() < 0.4) barks.say('hit', this.id, this.pos);
     this.heardPos = null; // got shot: knows roughly where from
     if (this.state !== 'combat') this.enterCombat();
   }
@@ -80,8 +82,8 @@ export class Guard implements Hittable {
     if (!this.rig) { this.armR.rotation.x = 0; this.armL.rotation.x = 0; }
   }
   setIcon(s: '?' | '!' | null) { this.icon.visible = !!s; if (s) (this.icon.material as THREE.SpriteMaterial).map = TEX[s]; }
-  enterCombat() { if (this.state !== 'combat') { this.state = 'combat'; this.reactT = DIFF.reaction; this.burst = 0; this.burstGap = 0; this.coverPos = null; this.stateT = 0; this.alarmT = 0; this.setIcon('!'); audio.voice(); } this.awareness = 100; }
-  enterSuspicious(at: THREE.Vector3) { if (this.state === 'patrol') { this.state = 'suspicious'; this.stateT = 0; this.setIcon('?'); audio.voice(); } if (this.state === 'suspicious') { this.heardPos = at.clone(); this.stateT = 0; this.path = []; } }
+  enterCombat() { if (this.state !== 'combat') { barks.say('contact', this.id, this.pos, true); this.state = 'combat'; this.reactT = DIFF.reaction; this.burst = 0; this.burstGap = 0; this.coverPos = null; this.stateT = 0; this.alarmT = 0; this.setIcon('!'); audio.voice(); } this.awareness = 100; }
+  enterSuspicious(at: THREE.Vector3) { if (this.state === 'patrol') { barks.say('suspicious', this.id, this.pos); this.state = 'suspicious'; this.stateT = 0; this.setIcon('?'); audio.voice(); } if (this.state === 'suspicious') { this.heardPos = at.clone(); this.stateT = 0; this.path = []; } }
   /** Squad intel / alarm: go check where the player was last known. */
   receiveIntel(at: THREE.Vector3) { if (this.dead || this.state === 'combat') return; this.lastKnown.copy(at); this.hasLast = true; this.state = 'search'; this.stateT = 0; this.path = []; this.searchPoints = []; this.setIcon('?'); }
   hear(at: THREE.Vector3) { if (!this.dead && (this.state === 'patrol' || this.state === 'suspicious')) this.enterSuspicious(at); else if (this.state === 'search') { this.lastKnown.copy(at); this.hasLast = true; } }
@@ -89,7 +91,7 @@ export class Guard implements Hittable {
   private faceTo(p: THREE.Vector3, dt: number, rate = 8) {
     const want = Math.atan2(-(p.x - this.pos.x), -(p.z - this.pos.z)); let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); this.yaw += d * Math.min(1, dt * rate);
   }
-  private stepT = 0; // >0 while the guard actually moved recently (drives walk/run animation)
+  private stepT = 0; private lastFoot = 0; // >0 while the guard actually moved recently (drives walk/run animation)
   private goTo(target: THREE.Vector3, dt: number, speedMul = 1, repath = 0.6, faceMove = false) {
     this.pathTimer -= dt;
     if (!this.path.length || this.pathTimer <= 0) { if (!this.path.length || this.pathTimer <= 0) { this.path = this.nav.findPath(this.pos, target); this.pathTimer = repath * 4; } }
@@ -122,7 +124,7 @@ export class Guard implements Hittable {
     for (const o of others) if (o.dead && !this.reportedBody.has(o.id) && this.state !== 'combat' && o.pos.distanceTo(this.pos) < 25) {
       const d = new THREE.Vector3().subVectors(o.pos, this.pos), fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw);
       if ((fx * d.x + fz * d.z) / (Math.hypot(d.x, d.z) || 1) > 0.5 && !ctx.world.castRay(new RAPIER.Ray(this.eye, d.clone().setY(0.4 - 1.6).normalize()), d.length() - 0.5, true, undefined, undefined, this.collider, undefined, c => c !== p.col)) {
-        this.reportedBody.add(o.id); this.state = 'search'; this.lastKnown.copy(o.pos); this.hasLast = true; this.stateT = 0; this.path = []; this.searchPoints = []; this.setIcon('?'); audio.voice();
+        this.reportedBody.add(o.id); barks.say('body', this.id, this.pos, true); this.state = 'search'; this.lastKnown.copy(o.pos); this.hasLast = true; this.stateT = 0; this.path = []; this.searchPoints = []; this.setIcon('?'); audio.voice();
         for (const g of others) if (!g.dead && g !== this && g.pos.distanceTo(this.pos) < 30) g.receiveIntel(o.pos);
       }
     }
@@ -133,7 +135,7 @@ export class Guard implements Hittable {
       case 'suspicious': {
         const at = this.heardPos ?? this.lastKnown; this.raise(true);
         if (this.pos.distanceTo(at) > 2) this.goTo(at, dt, 1); else this.faceTo(at, dt, 3);
-        if (this.stateT > 10 && !this.sees) { this.state = 'patrol'; this.setIcon(null); this.awareness = 0; this.path = []; this.heardPos = null; }
+        if (this.stateT > 10 && !this.sees) { barks.say('clear', this.id, this.pos); this.state = 'patrol'; this.setIcon(null); this.awareness = 0; this.path = []; this.heardPos = null; }
         break;
       }
       case 'search': this.doSearch(dt, coverFor); break;
@@ -161,7 +163,7 @@ export class Guard implements Hittable {
     const t = this.searchPoints[0];
     if (t) { if (this.goTo(t, dt, 1)) { this.searchPoints.shift(); this.path = []; this.wait = 1.2; } }
     if (this.wait > 0 && !t) this.wait -= dt;
-    if (this.stateT > 30 || (!this.searchPoints.length && this.stateT > 4)) { this.state = 'patrol'; this.setIcon(null); this.awareness = 30; this.path = []; this.hasLast = false; this.searchPoints = []; }
+    if (this.stateT > 30 || (!this.searchPoints.length && this.stateT > 4)) { barks.say('clear', this.id, this.pos); this.state = 'patrol'; this.setIcon(null); this.awareness = 30; this.path = []; this.hasLast = false; this.searchPoints = []; }
   }
   private doCombat(dt: number, ctx: Ctx, others: Guard[], onAlarm: () => void, share: (g: Guard) => void, coverFor: (g: Guard) => THREE.Vector3 | null, tokenFree: () => boolean) {
     this.raise(true);
@@ -170,6 +172,7 @@ export class Guard implements Hittable {
     share(this);
     if (this.role === 'officer' && this.sees) { this.alarmT += dt; if (this.alarmT > 1.5) onAlarm(); }
     if (this.sees) {
+      if (Math.random() < dt / 12) barks.say('taunt', this.id, this.pos);
       this.faceTo(p.pos, dt, 12);
       const moveOK = this.role !== 'sniper';
       // cover logic
@@ -185,7 +188,7 @@ export class Guard implements Hittable {
       else if (moveOK && toP > 15) this.goTo(p.pos, dt * 0.5, 0.5); // flank/advance slowly while waiting
     } else {
       this.wantsShot = false; this.canShoot = false;
-      if (this.lastSeen > 5) { this.state = 'search'; this.stateT = 0; this.path = []; this.searchPoints = []; this.setIcon('?'); this.awareness = 60; return; }
+      if (this.lastSeen > 5) { barks.say('search', this.id, this.pos); this.state = 'search'; this.stateT = 0; this.path = []; this.searchPoints = []; this.setIcon('?'); this.awareness = 60; return; }
       if (this.role === 'sniper') { this.faceTo(this.lastKnown, dt, 3); return; }
       if (this.coverPos && this.coverWait > 0) { this.coverWait -= dt; if (this.pos.distanceTo(this.coverPos) > 0.8) this.goTo(this.coverPos, dt); return; }
       this.goTo(this.lastKnown, dt, 1); // peek out / flank toward last known
@@ -219,6 +222,8 @@ export class Guard implements Hittable {
     this.mesh.rotation.y = this.yaw;
     this.body.setNextKinematicTranslation({ x: this.pos.x, y: this.pos.y + 0.9, z: this.pos.z });
     this.stepT -= dt; const moving = this.stepT > 0;
+    // footsteps every half walk cycle (one per foot), audible to the player within ~22 m
+    const foot = Math.floor(this.walkPhase / Math.PI); if (moving && foot !== this.lastFoot) audio.stepAt(this.pos, this.state === 'combat' || this.state === 'search'); this.lastFoot = foot;
     if (this.rig) {
       const run = this.state === 'combat' || this.state === 'search';
       this.rig.play(moving ? (run ? 'run' : 'walk') : 'idle', moving ? (run ? this.speed / 4.2 : this.speed / 1.5) : 1);

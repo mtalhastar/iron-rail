@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RAPIER } from '../core/physics';
 import type { Input } from '../core/input';
+import { audio } from '../core/audio';
 
 type Stance = 'stand' | 'crouch' | 'prone';
 const STANCE = {
@@ -15,7 +16,7 @@ export class Player {
   yaw = 0; pitch = 0;
   stance: Stance = 'stand';
   sprinting = false; moving = false;
-  private vy = 0; private grounded = false;
+  private vy = 0; private grounded = false; private strideAcc = 0; private airT = 0;
   private eye = STANCE.stand.eye; private lean = 0;
   sens = 1; health = 100;
   hurt?: (dmg: number) => void = (d) => { this.health = Math.max(0, this.health - d); };
@@ -81,6 +82,14 @@ export class Player {
     if (m.y < desired.y - 1e-4 && this.vy > 0) this.vy = 0; // head bump
 
     this.pos.x += m.x; this.pos.y += m.y; this.pos.z += m.z;
+    // footsteps: one per stride of ground actually covered; loudness by gait
+    const wasAir = this.airT > 0.25; this.airT = this.grounded ? 0 : this.airT + dt;
+    if (this.grounded && wasAir) audio.step(0.7, true); // landing
+    if (this.grounded) {
+      this.strideAcc += Math.hypot(m.x, m.z);
+      const stride = this.sprinting ? 1.05 : this.stance === 'crouch' ? 0.6 : this.stance === 'prone' ? 0.55 : 0.78;
+      if (this.strideAcc >= stride) { this.strideAcc = 0; audio.step(this.sprinting ? 0.75 : this.stance === 'stand' ? 0.38 : this.stance === 'crouch' ? 0.14 : 0.07, this.sprinting); }
+    }
     this.body.setNextKinematicTranslation({ x: this.pos.x, y: this.pos.y + this.height / 2, z: this.pos.z });
     this.world.step(); // keep colliders in sync; the world has no dynamic bodies yet
 

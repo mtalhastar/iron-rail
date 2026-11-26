@@ -7,16 +7,16 @@ Build plan and phase checklist: [PLAN.md](PLAN.md). Read it before picking up "n
 ## Stack and commands
 - Three.js 0.187, Rapier physics (`@dimforge/rapier3d-compat`), `postprocessing`, Vite 8, TypeScript. No framework, no backend.
 - `npm run dev` (Vite dev server), `npm run build` (type-check with `tsc --noEmit`, then `vite build` to `dist/`), `npm run preview`.
-- Live: https://iron-rail.vercel.app (Vercel project `iron-rail` on the mtalhastar account, deployed with `vercel deploy --prod --yes` from this folder; not yet linked to GitHub auto-deploys). Repo remote: `git@github.com:mtalhastar/iron-rail.git` (private).
+- Live: https://iron-rail.vercel.app (Vercel project `iron-rail` on the mtalhastar account, deployed with `vercel deploy --prod --yes` from this folder; not yet linked to GitHub auto-deploys). Repo: https://github.com/mtalhastar/iron-rail (push over SSH).
 
 ## Layout
 - `src/main.ts`: boot sequence (loading bar steps), wiring, the main loop. Exposes `window.__game = { player, ai, input, weapons, scene, rend, built, camera, world }` for debugging and tests.
-- `src/core`: `input.ts` (keyboard/mouse; pointer lock on desktop, `lock()`/`unlock()` fake it on touch), `render.ts` (renderer, sky, sun, quality presets, shadow texel snapping), `physics.ts`, `audio.ts` (all sounds synthesized with WebAudio, no files), `noise.ts` (sound events guards can hear).
+- `src/core`: `input.ts` (keyboard/mouse; pointer lock on desktop, `lock()`/`unlock()` fake it on touch), `render.ts` (renderer, sky, sun, quality presets, shadow texel snapping), `physics.ts`, `audio.ts` (all sounds synthesized with WebAudio, no files), `noise.ts` (sound events guards can hear), `music.ts` (generative suspense score: drone, minor pad, echo pings; heartbeat pulse and ticking fade in with `setIntensity`, driven from main by threat/alarm), footsteps in `audio.ts` (`step`, `stepAt` with `audio.listener`).
 - `src/player/player.ts`: kinematic capsule controller with stand/crouch/prone, lean, jump.
 - `src/weapons`: `defs.ts` (stats), `weaponSystem.ts` (hitscan, recoil, spread, reload, ADS, grenades, binoculars, HUD), `gunModels.ts` (guns built from curved side profiles, see below), `fx.ts`, `grenade.ts`, `targets.ts` (`Hittable` interface + practice dummies).
 - Title screen: before the first DEPLOY, `main.ts` orbits the camera over the whole yard (`orbit()`), with letterbox bars (`body.intro`); DEPLOY blends the camera into the player's eyes (`swoop`), then shows HUD and gun. Clicking empty menu space only resumes once started.
 - `index.html`: all HUD, menu (difficulty + graphics selectors, DEPLOY/RESUME), loading, win/death screens and their CSS. Element ids are used by the TS code; keep them.
-- `src/ai`: `guard.ts` (state machine patrol/suspicious/combat/search/dead), `director.ts` (squad, alarm, shooting tokens, reinforcements), `perception.ts`, `nav.ts` (grid navmesh baked from physics), `camera.ts` (security cameras), `characters.ts` (loads `public/models/soldier.glb`, a rigged Mixamo character; `guard.glb` overrides it if present).
+- `src/ai`: `guard.ts` (state machine patrol/suspicious/combat/search/dead), `director.ts` (squad, alarm, shooting tokens, reinforcements), `perception.ts`, `nav.ts` (grid navmesh baked from physics), `camera.ts` (security cameras), `barks.ts` (guard voice lines via browser speech synthesis + subtitle; throttled: 5 s global gap, 12 s per guard, 42 m range), `characters.ts` (loads `public/models/soldier.glb`, a rigged Mixamo character; `guard.glb` overrides it if present).
 - `src/world`: `levelBuilder.ts` builds everything from `public/level/iron-rail.json`; `batch.ts` merges static geometry per material (few draw calls); `props.ts` (all prop types); `textures.ts` (procedural canvas textures, no downloads); `pickups.ts` (army crates, ammo drops); `lighting.ts` (shadow zones halve detection speed).
 - `src/mission/mission.ts`: objectives, markers, radio lines, map (M), win screen and rank.
 - `src/ui/hud.ts`: per-frame HUD (compass, spread crosshair, health, stance) plus `setText/setHTML/setStyle`, which only touch the DOM when a value changed. Use them for anything updated every frame.
@@ -26,6 +26,7 @@ Build plan and phase checklist: [PLAN.md](PLAN.md). Read it before picking up "n
 
 ## Conventions
 - soldier.glb already faces -Z, the guards' forward. Do NOT rotate the model by PI (that made guards show their backs while shooting).
+- In `characters.ts` the Rig line must keep `this.group.add(model)`: losing it makes guards invisible while their AI still shoots (happened once).
 - Guard cover (`director.ts pickCover`) only accepts points no further from the player than the guard: guards must not retreat while engaging.
 - Difficulty lives in `ai/config.ts` (`DIFF` is mutated live by `setDifficulty`, saved in localStorage; `?diff=` still works). Graphics: `render.ts` presets low/medium/high plus `auto` (drops a preset under ~42 fps), saved in localStorage; pixel ratio capped per preset.
 - You start with only the pistol. Other guns come from crates; downed guards drop a rifle (goes to slot 2 without auto-equipping).

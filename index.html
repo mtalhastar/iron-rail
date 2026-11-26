@@ -70,6 +70,8 @@ button{font:inherit;color:inherit}
 #hold{position:absolute;left:50%;top:calc(50% + 146px);width:200px;height:6px;margin-left:-100px;background:#ffffff26;border-radius:3px;overflow:hidden;display:none}#hold i{display:block;height:100%;width:0;background:var(--green)}
 #toast{position:absolute;left:50%;top:22%;transform:translateX(-50%);padding:8px 16px;font-size:14px;opacity:0;transition:opacity .3s;max-width:80vw;text-align:center}
 #radio{position:absolute;left:50%;bottom:130px;transform:translateX(-50%);max-width:640px;padding:9px 16px;font-size:14px;line-height:1.5;text-align:center;opacity:0;transition:opacity .4s;border-left:2px solid var(--green)}
+#bark{position:absolute;left:50%;bottom:96px;transform:translateX(-50%);font:italic 600 13px system-ui;color:#ffd9a0;opacity:0;transition:opacity .3s;white-space:nowrap}
+.touch #bark{bottom:auto;top:96px;font-size:11px}
 #binos{position:absolute;inset:0;display:none;background:radial-gradient(ellipse 30% 42% at 39% 50%,transparent 98%,#000 100%),radial-gradient(ellipse 30% 42% at 61% 50%,transparent 98%,#000 100%);background-blend-mode:multiply}
 #binos::after{content:'';position:absolute;left:50%;top:50%;width:60px;height:1px;margin-left:-30px;background:#fff6}
 #vig{position:absolute;inset:0;box-shadow:inset 0 0 180px 50px #b00;opacity:0}
@@ -157,7 +159,7 @@ body.touch{touch-action:none;-webkit-user-select:none;user-select:none}
   <div id="cross"><i></i><i></i><i></i><i></i><b></b></div><div id="hit"></div><div id="detect"><b></b></div><div id="reload">RELOADING</div>
   <div id="vitals" class="panel"><div class="row"><span>HEALTH</span><span id="hpnum">100</span></div><div id="health"><i></i></div><div id="stance"></div></div>
   <div id="hudr" class="panel"><div id="weapon"></div><div id="ammo"></div><div id="slots"></div><div id="nades"></div></div>
-  <div id="radio" class="panel"></div><div id="prompt" class="panel"></div><div id="prompt2" class="panel"></div><div id="hold"><i></i></div><div id="toast" class="panel"></div>
+  <div id="radio" class="panel"></div><div id="prompt" class="panel"></div><div id="prompt2" class="panel"></div><div id="hold"><i></i></div><div id="toast" class="panel"></div><div id="bark"></div>
   <div id="binos"></div><div id="vig"></div>
 </div>
 <canvas id="map"></canvas>
@@ -172,6 +174,8 @@ body.touch{touch-action:none;-webkit-user-select:none;user-select:none}
     <ol><li>Disable the cameras at the security terminal</li><li>Take the ignition codes from the dispatch desk</li><li>Start the supply truck in the east bay</li></ol>
     <p class="opt">Optional: take out the sniper in the north tower.</p>
     <div class="seg" id="diffSeg"><span class="lbl">DIFFICULTY</span><button data-v="easy">Easy</button><button data-v="normal">Normal</button><button data-v="hard">Hard</button></div>
+    <div class="seg" id="voiceSeg"><span class="lbl">VOICES</span><button data-v="on">On</button><button data-v="off">Off</button></div>
+    <div class="seg" id="musicSeg"><span class="lbl">MUSIC</span><button data-v="on">On</button><button data-v="off">Off</button></div>
     <div class="seg" id="qualSeg"><span class="lbl">GRAPHICS</span><button data-v="auto">Auto</button><button data-v="low">Low</button><button data-v="medium">Med</button><button data-v="high">High</button></div>
     <div class="actions"><button class="btn" id="startBtn">DEPLOY</button><button class="btn ghost desk" id="ctrlBtn">CONTROLS</button></div>
     <p class="touchonly" style="margin-top:16px;font-size:12px;color:var(--dim);line-height:1.6">Left thumb moves (push past the ring to sprint). Drag anywhere else to look, or drag on FIRE to aim while shooting.</p>
