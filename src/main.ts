@@ -42,7 +42,7 @@ async function boot() {
 
   const input = new Input(rend.gl.domElement);
   const player = new Player(world, camera);
-  player.teleport(level.spawn.x, level.spawn.y ?? 1.5, level.spawn.z); player.yaw = level.spawn.yaw;
+  player.teleport(level.spawn.x, level.spawn.y ?? 1.5, level.spawn.z); player.yaw = level.spawn.yaw; player.ladders = built.ladders;
   const registry = new Map<number, Hittable>();
   const dummies = (level.dummies ?? []).map(([x, z]) => new Dummy(scene, world, x, z, registry));
   const weapons = new WeaponSystem(scene, world, camera, player, registry);

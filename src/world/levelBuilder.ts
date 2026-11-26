@@ -18,7 +18,8 @@ export interface LevelDef {
   guards: GuardDef[]; cameras: { x: number; y: number; z: number; yaw: number; sweep?: number }[]; crates: CrateDef[];
   reinforcements: GuardDef[]; shadowZones: { x: number; z: number; w: number; d: number }[]; dummies?: [number, number][];
 }
-export interface BuiltLevel { searchlights: { light: THREE.SpotLight; base: THREE.Vector3; phase: number }[]; terminals: Record<string, THREE.Vector3>; update(t: number): void; }
+export interface Ladder { box: THREE.Box3; top: number; inward: THREE.Vector3; /** where the climber's feet sit (on the centre line, just off the rungs) */ spot: THREE.Vector3; }
+export interface BuiltLevel { ladders: Ladder[]; searchlights: { light: THREE.SpotLight; base: THREE.Vector3; phase: number }[]; terminals: Record<string, THREE.Vector3>; update(t: number): void; }
 
 const wireTexture = () => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d')!; g.strokeStyle = '#9aa0a6'; g.lineWidth = 2.2; for (let i = -64; i < 128; i += 16) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i + 64, 64); g.moveTo(i + 64, 0); g.lineTo(i, 64); g.stroke(); } const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; return t; };
 const glowTexture = () => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d')!, gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,.35)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); };
@@ -94,12 +95,23 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
   if (wires.length) { const m = new THREE.Mesh(mergeWire(wires), wireMat); m.castShadow = false; scene.add(m); }
 
   // ---------- towers with optional searchlights
-  const searchlights: BuiltLevel['searchlights'] = [];
+  const searchlights: BuiltLevel['searchlights'] = [], ladders: Ladder[] = [];
   for (const t of level.towers) {
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box(t.x + sx * 1.4, t.h / 2, t.z + sz * 1.4, 0.25, t.h, 0.25, 'metal', 0x4a4f55);
     for (let i = 1; i < t.h / 1.5; i++) b.box(t.x, i * 1.5, t.z - 1.4, 2.8, 0.06, 0.06, 'metal', 0x4a4f55, { collide: false });
     b.box(t.x, t.h, t.z, 3.6, 0.2, 3.6, 'wood', 0x6a5a48);
-    for (const [ox, oz, w2, d2] of [[0, -1.7, 3.6, 0.06], [0, 1.7, 3.6, 0.06], [-1.7, 0, 0.06, 3.6], [1.7, 0, 0.06, 3.6]]) b.box(t.x + ox, t.h + 0.55, t.z + oz, w2, 1.0, d2, 'wood', 0x5a4a38, { collide: ox === 0 && oz === 1.7 ? false : false });
+    // ladder on the face that looks toward the yard centre; the railing on that face has a gap to step through
+    const lx = Math.abs(t.x) > Math.abs(t.z) ? -Math.sign(t.x) : 0, lz = lx ? 0 : -Math.sign(t.z) || 1; // outward direction of the ladder face
+    const along = lx ? 'z' : 'x', lad = { x: t.x + lx * 1.88, z: t.z + lz * 1.88 }, top = t.h + 0.1;
+    for (const s of [-0.32, 0.32]) b.box(lad.x + (along === 'x' ? s : 0), (t.h + 1.1) / 2, lad.z + (along === 'z' ? s : 0), along === 'x' ? 0.06 : 0.07, t.h + 1.1, along === 'z' ? 0.06 : 0.07, 'metal', 0x3c4146, { collide: false, metal: 0.6 });
+    for (let y = 0.3; y < t.h + 0.05; y += 0.3) b.box(lad.x, y, lad.z, along === 'x' ? 0.64 : 0.04, 0.04, along === 'z' ? 0.64 : 0.04, 'metal', 0x5a6066, { collide: false, metal: 0.6 });
+    ladders.push({ box: new THREE.Box3(new THREE.Vector3(Math.min(lad.x, lad.x + lx * 0.9) - (along === 'x' ? 0.55 : 0.05), -0.5, Math.min(lad.z, lad.z + lz * 0.9) - (along === 'z' ? 0.55 : 0.05)), new THREE.Vector3(Math.max(lad.x, lad.x + lx * 0.9) + (along === 'x' ? 0.55 : 0.05), top + 1.2, Math.max(lad.z, lad.z + lz * 0.9) + (along === 'z' ? 0.55 : 0.05))), top, inward: new THREE.Vector3(-lx, 0, -lz), spot: new THREE.Vector3(lad.x + lx * 0.4, 0, lad.z + lz * 0.4) });
+    // railings are solid now (you can stand up there); split the ladder-side one around a 1 m gap
+    for (const [ox, oz, w2, d2] of [[0, -1.7, 3.6, 0.06], [0, 1.7, 3.6, 0.06], [-1.7, 0, 0.06, 3.6], [1.7, 0, 0.06, 3.6]] as const) {
+      const ladderSide = (lz && Math.sign(oz) === lz) || (lx && Math.sign(ox) === lx);
+      if (!ladderSide) { b.box(t.x + ox, t.h + 0.55, t.z + oz, w2, 1.0, d2, 'wood', 0x5a4a38); continue; }
+      for (const s of [-1, 1]) b.box(t.x + ox + (lz ? s * 1.15 : 0), t.h + 0.55, t.z + oz + (lx ? s * 1.15 : 0), lz ? 1.3 : w2, 1.0, lx ? 1.3 : d2, 'wood', 0x5a4a38);
+    }
     b.box(t.x, t.h + 2.7, t.z, 4.2, 0.2, 4.2, 'roof', 0x4a4f55, { collide: false });
     for (const sx of [-1.8, 1.8]) for (const sz of [-1.8, 1.8]) b.box(t.x + sx, t.h + 1.4, t.z + sz, 0.1, 2.6, 0.1, 'metal', 0x4a4f55, { collide: false });
     if (t.searchlight) { const l = new THREE.SpotLight(0xfff0d0, 900, 90, 0.2, 0.5, 1.4); l.position.set(t.x, t.h + 1.2, t.z); l.target.position.set(t.x, 0, t.z + 20); scene.add(l, l.target); searchlights.push({ light: l, base: new THREE.Vector3(t.x, 0, t.z), phase: searchlights.length * 2.1 }); glows.push({ x: t.x, y: t.h + 1.2, z: t.z, color: 0xfff0d0, size: 5, intensity: 1 }); }
@@ -123,7 +135,7 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
   // ---------- real lights at the poles that matter
   void addLight;
   return {
-    searchlights, terminals,
+    searchlights, terminals, ladders,
     update(t: number) { for (const s of searchlights) { const a = t * 0.35 + s.phase; s.light.target.position.set(s.base.x + Math.sin(a) * 30, 0, s.base.z + 22 + Math.cos(a * 0.7) * 14); } },
   };
 }

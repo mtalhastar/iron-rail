@@ -29,6 +29,7 @@ Build plan and phase checklist: [PLAN.md](PLAN.md). Read it before picking up "n
 - In `characters.ts` the Rig line must keep `this.group.add(model)`: losing it makes guards invisible while their AI still shoots (happened once).
 - Guards with `posted` (sniper, or placed above y 0.5 on a tower) never walk: `goTo` only turns them. Otherwise they walk off towers in mid-air.
 - `Guard.goTo` re-plans only on a new goal, a stale route, or a reset path (`path = []; arrived = false`); unreachable goals count as reached. Do not re-run A* every frame.
+- Towers: `levelBuilder` adds a ladder on the face toward the yard centre (no collider, a `Ladder` volume with `spot`/`inward`/`top`), solid railings with a 1 m gap there. `Player` climbs while inside the volume facing it with W (S down, Space lets go), no gravity, snaps to the centre line, steps inward at the top.
 - Mobile: USE is a single tap. Crates open on tap or by walking into them; terminals and the truck run to completion after one tap while you stay in reach (`Mission.autoUse`), because browsers cancel long presses. It glows when a prompt is up. Desktop keeps hold F.
 - Guard cover (`director.ts pickCover`) only accepts points no further from the player than the guard: guards must not retreat while engaging.
 - Difficulty lives in `ai/config.ts` (`DIFF` is mutated live by `setDifficulty`, saved in localStorage; `?diff=` still works). Graphics: `render.ts` presets low/medium/high plus `auto` (drops a preset under ~42 fps), saved in localStorage; pixel ratio capped per preset.

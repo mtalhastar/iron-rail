@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RAPIER } from '../core/physics';
 import type { Input } from '../core/input';
 import { audio } from '../core/audio';
+import type { Ladder } from '../world/levelBuilder';
 
 type Stance = 'stand' | 'crouch' | 'prone';
 const STANCE = {
@@ -16,6 +17,7 @@ export class Player {
   yaw = 0; pitch = 0;
   stance: Stance = 'stand';
   sprinting = false; moving = false;
+  ladders: Ladder[] = []; climbing = false; private rungAcc = 0;
   private vy = 0; private grounded = false; private strideAcc = 0; private airT = 0;
   private eye = STANCE.stand.eye; private lean = 0;
   sens = 1; health = 100;
@@ -73,6 +75,27 @@ export class Player {
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
     const wx = (-sin * f + cos * r) / len * speed, wz = (-cos * f - sin * r) / len * speed;
 
+    // ladders: inside a ladder's volume, facing it, W climbs and S descends; no gravity while on it; Space lets go
+    const lad = this.ladders.find(l => l.box.containsPoint(this.probe.set(this.pos.x, this.pos.y + 0.4, this.pos.z)));
+    const facing = lad ? (-sin * lad.inward.x - cos * lad.inward.z) : 0;
+    if (lad && !(input.hit('Space') && this.climbing) && (this.climbing ? true : f > 0 && facing > 0.35)) {
+      if (!this.climbing && this.stance !== 'stand') this.setStance('stand');
+      this.climbing = true; this.vy = 0;
+      const atTop = this.pos.y >= lad.top + 0.04, climb = f * (facing >= -0.2 || f < 0 ? 1 : -1) * 2.6;
+      const k = Math.min(1, dt * 8), cx = (lad.spot.x - this.pos.x) * k, cz = (lad.spot.z - this.pos.z) * k; // settle onto the ladder's centre line
+      const desiredL = atTop && f > 0 ? { x: lad.inward.x * 2.4 * dt + (lad.inward.x ? 0 : cx), y: 0, z: lad.inward.z * 2.4 * dt + (lad.inward.z ? 0 : cz) } : { x: cx, y: climb * dt, z: cz };
+      this.cc.computeColliderMovement(this.col, desiredL); const ml = this.cc.computedMovement();
+      this.pos.x += ml.x; this.pos.y += ml.y; this.pos.z += ml.z;
+      if (Math.abs(ml.y) > 1e-4) { this.rungAcc += Math.abs(ml.y); if (this.rungAcc > 0.3) { this.rungAcc = 0; audio.step(0.22); } }
+      if (this.cc.computedGrounded() && f <= 0) this.climbing = false; // stepped off at the bottom
+      this.grounded = false; this.moving = f !== 0; this.sprinting = false;
+      this.body.setNextKinematicTranslation({ x: this.pos.x, y: this.pos.y + this.height / 2, z: this.pos.z }); this.world.step();
+      this.vel.copy(this.pos).sub(this.prev).divideScalar(Math.max(dt, 1e-4)); this.prev.copy(this.pos);
+      this.placeCamera(dt, input, sin, cos); return;
+    }
+    if (this.climbing && input.hit('Space')) { this.vy = 2.5; this.pos.x -= lad ? lad.inward.x * 0.3 : 0; this.pos.z -= lad ? lad.inward.z * 0.3 : 0; } // push off
+    this.climbing = false;
+
     this.vy += GRAVITY * dt;
     const desired = { x: wx * dt, y: this.vy * dt, z: wz * dt };
     this.cc.computeColliderMovement(this.col, desired);
@@ -94,6 +117,10 @@ export class Player {
     this.world.step(); // keep colliders in sync; the world has no dynamic bodies yet
 
     this.vel.copy(this.pos).sub(this.prev).divideScalar(Math.max(dt, 1e-4)); this.prev.copy(this.pos);
+    this.placeCamera(dt, input, sin, cos);
+  }
+  private probe = new THREE.Vector3();
+  private placeCamera(dt: number, input: Input, sin: number, cos: number) {
     // camera: smooth eye height and lean
     this.eye += (STANCE[this.stance].eye - this.eye) * Math.min(1, dt * 12);
     const leanTarget = ((input.down('KeyE') ? 1 : 0) - (input.down('KeyQ') ? 1 : 0)) * 0.45;
