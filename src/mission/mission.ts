@@ -13,7 +13,8 @@ export class Mission {
   objectives: Objective[] = []; time = 0; won = false; mapOpen = false;
   private list = document.getElementById('objectives')!; private markers = document.getElementById('markers')!; private prompt = document.getElementById('prompt2')!;
   private holdBar = document.getElementById('hold')!; private holdFill = this.holdBar.firstElementChild as HTMLElement; private map = document.getElementById('map') as HTMLCanvasElement;
-  private held = 0; private heldId = ''; private msgEl = document.getElementById('radio')!; private msgT = 0; private truckRolling = 0;
+  /** autoUse: on touch, the objective being used after a single tap of USE */
+  private held = 0; private heldId = ''; private autoUse = ''; private msgEl = document.getElementById('radio')!; private msgT = 0; private truckRolling = 0;
   constructor(private scene: THREE.Scene, private camera: THREE.PerspectiveCamera, private player: Player, private ai: AIDirector, private weapons: WeaponSystem, private level: LevelDef, t: Record<string, THREE.Vector3>) {
     const add = (id: string, text: string, short: string, pos: THREE.Vector3, color: string, hold: number, o: Partial<Objective> = {}) => {
       const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 22, 10, 1, true), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, side: THREE.DoubleSide }));
@@ -59,10 +60,13 @@ export class Mission {
     for (const o of this.objectives) { if (o.done || o.hold <= 0) continue; const d = Math.hypot(o.pos.x - this.player.pos.x, o.pos.z - this.player.pos.z); if (d < 2.6 && Math.abs(o.pos.y - 1 - this.player.pos.y) < 3) near = o; }
     if (near) {
       const blocked = near.need && !this.find(near.need).done;
-      this.prompt.style.display = 'block'; this.prompt.textContent = blocked ? `Locked: complete "${this.find(near.need!).short}" first` : `Hold F: ${near.short}`;
-      if (!blocked && input.down('KeyF')) { if (this.heldId !== near.id) { this.held = 0; this.heldId = near.id; } this.held += dt; this.holdBar.style.display = 'block'; this.holdFill.style.width = Math.min(100, this.held / near.hold * 100) + '%'; if (this.held >= near.hold) { this.held = 0; this.holdBar.style.display = 'none'; this.complete(near); } }
+      this.prompt.style.display = 'block';
+      this.prompt.textContent = blocked ? `Locked: complete "${this.find(near.need!).short}" first` : input.touch ? (this.autoUse === near.id ? `${near.short}…` : `Tap USE: ${near.short}`) : `Hold F: ${near.short}`;
+      // phones: one tap starts it and it keeps going while you stay in reach (long presses get cancelled by the browser)
+      if (input.touch && !blocked && input.hit('KeyF')) this.autoUse = near.id;
+      if (!blocked && (input.down('KeyF') || this.autoUse === near.id)) { if (this.heldId !== near.id) { this.held = 0; this.heldId = near.id; } this.held += dt; this.holdBar.style.display = 'block'; this.holdFill.style.width = Math.min(100, this.held / near.hold * 100) + '%'; if (this.held >= near.hold) { this.held = 0; this.autoUse = ''; this.holdBar.style.display = 'none'; this.complete(near); } }
       else { this.held = 0; this.holdBar.style.display = 'none'; }
-    } else { this.prompt.style.display = 'none'; this.holdBar.style.display = 'none'; this.held = 0; }
+    } else { this.prompt.style.display = 'none'; this.holdBar.style.display = 'none'; this.held = 0; this.autoUse = ''; }
     this.updateMarkers();
   }
 

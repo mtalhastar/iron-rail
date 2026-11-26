@@ -72,7 +72,7 @@ body.won #touch{display:none!important}`;
   press('CROUCH', 'KeyC', 104, 118);
   press('PRONE', 'KeyZ', 170, 104);
   press('RELOAD', 'KeyR', 200, 24);
-  const use = hold('USE', 'KeyF', 236, 96); // hold: terminals and the truck need F held
+  const use = press('USE', 'KeyF', 236, 96); // one tap: crates open, terminals/truck run to completion on their own
   const prompts = [document.getElementById('prompt')!, document.getElementById('prompt2')!];
   setInterval(() => use.classList.toggle('ready', prompts.some(p => p.style.display === 'block')), 200);
   hold('NADE', 'KeyG', 270, 24);
