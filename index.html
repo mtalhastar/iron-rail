@@ -1,60 +1,188 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover"/>
+<meta name="theme-color" content="#0b0f0d"/>
+<meta name="description" content="Operation Iron Rail: sneak into a coastal freight yard at dusk, kill the cameras, steal the codes and the truck. A first-person stealth shooter that runs in your browser."/>
 <title>Operation Iron Rail</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b0f0d'/%3E%3Cpath d='M6 22h20M6 26h20M10 22v4M16 22v4M22 22v4M16 5l7 12H9z' stroke='%23ffc24a' stroke-width='2' fill='none'/%3E%3C/svg%3E"/>
 <style>
-html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#e8e8e8}
+:root{--amber:#ffc24a;--red:#ff4a3d;--green:#5dd66a;--ink:#eef0ea;--dim:#eef0ea99;--panel:rgba(8,11,10,.62);--line:rgba(255,255,255,.14);--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased}
 canvas{display:block}
-#hud{position:fixed;inset:0;pointer-events:none}
-#cross{position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;border:1px solid #fff9;border-radius:50%}
-#stance{position:absolute;left:20px;bottom:20px;font-size:14px;letter-spacing:.1em;text-transform:uppercase;opacity:.8}
-#hit{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:22px;color:#ff5a4a;opacity:0;transition:opacity .08s}
-#reload{position:absolute;left:50%;top:60%;transform:translateX(-50%);letter-spacing:.2em;font-size:13px;display:none;opacity:.85}
-#hudr{position:absolute;right:24px;bottom:20px;text-align:right}
-#weapon{font-size:12px;letter-spacing:.12em;text-transform:uppercase;opacity:.75}
-#ammo{font-size:34px;font-weight:600;font-variant-numeric:tabular-nums}
-#nades{font-size:13px;opacity:.8}
-#binos{position:absolute;inset:0;display:none;background:radial-gradient(circle at 50% 50%,transparent 0,transparent 38%,#000 39%)}
-#health{position:absolute;left:20px;bottom:46px;width:160px;height:6px;background:#fff3}
-#health i{display:block;height:100%;width:100%;background:#d8d8d8}
-#vig{position:absolute;inset:0;box-shadow:inset 0 0 160px 40px #c00;opacity:0}
-#alarm{position:absolute;top:16px;left:50%;transform:translateX(-50%);color:#ff3b30;letter-spacing:.3em;font-weight:700;display:none}
+button{font:inherit;color:inherit}
+.key{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 6px;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;background:#ffffff0d;font:600 11px var(--mono);color:var(--ink)}
+
+/* ---------- HUD */
+#hud{position:fixed;inset:0;pointer-events:none;text-shadow:0 1px 3px #000c}
+#hud.off{display:none}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:6px}
+#objectives{position:absolute;left:18px;top:16px;max-width:380px;padding:10px 14px 8px;font-size:13px;line-height:1.55;background:linear-gradient(90deg,rgba(8,11,10,.6),rgba(8,11,10,0));border-left:2px solid var(--amber)}
+#objectives::before{content:'OBJECTIVES';display:block;font:700 10px var(--mono);letter-spacing:.25em;color:var(--amber);margin-bottom:4px}
+#objectives div{padding:1px 0}
+#objectives .done{opacity:.4;text-decoration:line-through}#objectives .opt{opacity:.75;font-style:italic}
+#compass{position:absolute;left:50%;top:14px;width:360px;height:26px;margin-left:-180px;overflow:hidden;-webkit-mask-image:linear-gradient(90deg,transparent,#000 22%,#000 78%,transparent);mask-image:linear-gradient(90deg,transparent,#000 22%,#000 78%,transparent)}
+#compass .strip{position:absolute;top:0;left:0;height:100%;white-space:nowrap;will-change:transform}
+#compass span{position:absolute;top:4px;width:30px;margin-left:-15px;text-align:center;font:600 11px var(--mono);color:var(--dim)}
+#compass span.c{color:var(--ink);font-size:13px;top:2px}
+#compass::after{content:'';position:absolute;left:50%;top:0;margin-left:-5px;border:5px solid transparent;border-top:6px solid var(--amber)}
+#alarm{position:absolute;top:48px;left:50%;transform:translateX(-50%);padding:5px 16px;background:#ff4a3d26;border:1px solid var(--red);color:var(--red);font:800 12px var(--mono);letter-spacing:.35em;display:none;animation:pulse 1s infinite}
+@keyframes pulse{50%{opacity:.45}}
+#fps{position:absolute;right:12px;top:8px;font:11px var(--mono);opacity:.5;display:none}#fps.on{display:block}
+
+/* crosshair: four ticks that open up with weapon spread */
+#cross{position:absolute;left:50%;top:50%;width:0;height:0;transition:opacity .1s}
+#cross i{position:absolute;background:#fff;box-shadow:0 0 2px #000}
+#cross i:nth-child(1),#cross i:nth-child(2){width:2px;height:8px;left:-1px}
+#cross i:nth-child(3),#cross i:nth-child(4){height:2px;width:8px;top:-1px}
+#cross b{position:absolute;left:-1px;top:-1px;width:2px;height:2px;background:#fff}
+#hit{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px;opacity:0;transition:opacity .08s}
+#hit::before,#hit::after{content:'';position:absolute;left:12px;top:0;width:2px;height:26px;background:var(--red);transform:rotate(45deg);box-shadow:0 0 3px #000}
+#hit::after{transform:rotate(-45deg)}
 #detect{position:absolute;left:50%;top:50%;width:0;height:0;opacity:0}
-#detect b{position:absolute;left:-9px;top:-58px;width:0;height:0;border:9px solid transparent;border-bottom:16px solid #ffd23f}
-#dead{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;background:#300c;cursor:pointer;letter-spacing:.2em;text-align:center}
-#prompt{position:absolute;left:50%;top:58%;transform:translateX(-50%);padding:6px 12px;background:#000a;border:1px solid #fff4;font-size:13px;display:none}
-#toast{position:absolute;left:50%;top:22%;transform:translateX(-50%);font-size:15px;letter-spacing:.06em;opacity:0;transition:opacity .3s;text-shadow:0 1px 4px #000}
-#loading{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#000;letter-spacing:.2em;z-index:9}
-#objectives{position:absolute;left:20px;top:16px;font-size:13px;line-height:1.7;max-width:420px;text-shadow:0 1px 3px #000}
-#objectives .done{opacity:.45;text-decoration:line-through}#objectives .opt{opacity:.8;font-style:italic}
-#markers .mk{position:absolute;left:0;top:0;margin:-9px 0 0 -9px;font-size:12px;white-space:nowrap;text-shadow:0 1px 3px #000;color:#fff}
-#markers .mk::before{content:'';display:inline-block;width:12px;height:12px;background:var(--c);transform:rotate(45deg);margin-right:8px;vertical-align:-1px;box-shadow:0 0 8px var(--c)}
+#detect b{position:absolute;left:-10px;top:-74px;width:0;height:0;border:10px solid transparent;border-bottom:18px solid var(--amber);filter:drop-shadow(0 0 4px #000)}
+#reload{position:absolute;left:50%;top:calc(50% + 38px);transform:translateX(-50%);font:700 11px var(--mono);letter-spacing:.3em;color:var(--amber);display:none}
+
+/* bottom left: health + stance */
+#vitals{position:absolute;left:18px;bottom:18px;width:230px;padding:10px 12px}
+#vitals .row{display:flex;justify-content:space-between;align-items:baseline;font:700 10px var(--mono);letter-spacing:.2em;color:var(--dim);margin-bottom:6px}
+#hpnum{font:700 18px var(--mono);color:var(--ink);letter-spacing:0}
+#health{height:6px;background:#ffffff1a;border-radius:3px;overflow:hidden}
+#health i{display:block;height:100%;width:100%;background:linear-gradient(90deg,#d9e6d0,#ffffff);border-radius:3px;transition:width .15s,background .3s}
+#health.low i{background:linear-gradient(90deg,#ff4a3d,#ff8a6a)}
+#stance{margin-top:8px;font:600 11px var(--mono);letter-spacing:.2em;text-transform:uppercase;color:var(--dim)}
+#stance b{color:var(--ink)}
+
+/* bottom right: weapon */
+#hudr{position:absolute;right:18px;bottom:18px;min-width:250px;padding:10px 14px;text-align:right}
+#weapon{font:700 10px var(--mono);letter-spacing:.2em;text-transform:uppercase;color:var(--dim)}
+#ammo{font:700 40px/1.05 var(--mono);font-variant-numeric:tabular-nums;margin:2px 0}
+#ammo small{font-size:16px;color:var(--dim);font-weight:600}
+#ammo.empty{color:var(--red)}
+#slots{display:flex;gap:4px;justify-content:flex-end;margin-top:4px}
+#slots span{min-width:24px;height:18px;padding:0 5px;border:1px solid var(--line);border-radius:3px;font:700 10px/16px var(--mono);color:#ffffff40;text-align:center}
+#slots span.own{color:var(--dim)}#slots span.cur{color:#111;background:var(--amber);border-color:var(--amber)}
+#nades{margin-top:6px;font:600 11px var(--mono);letter-spacing:.15em;color:var(--dim)}
+
+/* prompts, toasts, radio */
+#prompt,#prompt2{position:absolute;left:50%;top:calc(50% + 70px);transform:translateX(-50%);padding:7px 14px;font-size:13px;display:none;white-space:nowrap}
+#prompt2{top:calc(50% + 108px)}
+#hold{position:absolute;left:50%;top:calc(50% + 146px);width:200px;height:6px;margin-left:-100px;background:#ffffff26;border-radius:3px;overflow:hidden;display:none}#hold i{display:block;height:100%;width:0;background:var(--green)}
+#toast{position:absolute;left:50%;top:22%;transform:translateX(-50%);padding:8px 16px;font-size:14px;opacity:0;transition:opacity .3s;max-width:80vw;text-align:center}
+#radio{position:absolute;left:50%;bottom:130px;transform:translateX(-50%);max-width:640px;padding:9px 16px;font-size:14px;line-height:1.5;text-align:center;opacity:0;transition:opacity .4s;border-left:2px solid var(--green)}
+#binos{position:absolute;inset:0;display:none;background:radial-gradient(ellipse 30% 42% at 39% 50%,transparent 98%,#000 100%),radial-gradient(ellipse 30% 42% at 61% 50%,transparent 98%,#000 100%);background-blend-mode:multiply}
+#binos::after{content:'';position:absolute;left:50%;top:50%;width:60px;height:1px;margin-left:-30px;background:#fff6}
+#vig{position:absolute;inset:0;box-shadow:inset 0 0 180px 50px #b00;opacity:0}
+#markers .mk{position:absolute;left:0;top:0;margin:-9px 0 0 -9px;font:600 11px system-ui;white-space:nowrap;text-shadow:0 1px 3px #000;color:#fff}
+#markers .mk::before{content:'';display:inline-block;width:12px;height:12px;border:2px solid var(--c);background:color-mix(in srgb,var(--c) 35%,transparent);transform:rotate(45deg);margin-right:8px;vertical-align:-2px;box-shadow:0 0 10px var(--c)}
 #markers .mk.edge{opacity:.85}
-#radio{position:absolute;left:50%;bottom:90px;transform:translateX(-50%);max-width:620px;text-align:center;font-size:14px;line-height:1.5;opacity:0;transition:opacity .4s;text-shadow:0 1px 4px #000;background:#0008;padding:8px 14px}
-#prompt2{position:absolute;left:50%;top:60%;transform:translateX(-50%);padding:6px 12px;background:#000a;border:1px solid #fff4;font-size:13px;display:none}
-#hold{position:absolute;left:50%;top:66%;width:180px;height:8px;margin-left:-90px;background:#fff3;display:none}#hold i{display:block;height:100%;width:0;background:#5dd66a}
+
+/* ---------- full-screen screens */
+.screen{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;text-align:center;z-index:16}
+.screen h1{margin:0;font-size:clamp(28px,5vw,52px);letter-spacing:.18em;font-weight:800}
+.screen .sub{margin-top:8px;color:var(--dim);letter-spacing:.1em}
+.btn{pointer-events:auto;cursor:pointer;margin-top:22px;padding:12px 28px;border:1px solid var(--amber);border-radius:4px;background:var(--amber);color:#111;font:800 13px var(--mono);letter-spacing:.25em;transition:transform .1s,filter .1s}
+.btn:hover{filter:brightness(1.1);transform:translateY(-1px)}
+.btn.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
+#dead{background:radial-gradient(circle,#3a0808cc,#120202ee)}
+#dead h1{color:var(--red)}
+#win{background:radial-gradient(circle,#0a2414cc,#020a05f2)}
+#win h1{color:var(--green)}
+#stats{display:grid;grid-template-columns:repeat(4,minmax(90px,1fr));gap:10px;margin-top:22px}
+#stats>div:not(.rank){padding:12px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px;font:600 10px var(--mono);letter-spacing:.2em;color:var(--dim);text-transform:uppercase;display:flex;flex-direction:column;gap:6px}
+#stats b{font:700 22px var(--mono);color:var(--ink);letter-spacing:0;margin:0}
+.rank{grid-column:1/-1;margin-top:10px;font:800 clamp(30px,6vw,54px) var(--mono);letter-spacing:.35em;color:var(--amber);text-shadow:0 0 30px #ffc24a66}
 #map{position:fixed;inset:0;display:none;z-index:15}
-#win{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;background:#031a0acc;letter-spacing:.15em;text-align:center;z-index:16}
-#stats{display:flex;flex-direction:column;gap:6px;font-size:16px;margin:10px}#stats b{margin-left:10px}.rank{font-size:34px;letter-spacing:.3em;margin-top:12px;color:#ffd23f}
-#fps{position:absolute;right:12px;top:8px;font:12px monospace;opacity:.6}
-#menu{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#000c;cursor:pointer;text-align:center}
-#menu h1{margin:0 0 8px;letter-spacing:.2em}
-#menu p{opacity:.75;line-height:1.7;margin:4px}
-#loadbar{height:4px;background:#fff2;margin-bottom:10px}#loadbar i{display:block;height:100%;width:0;background:#ffd23f;transition:width .25s}#loadtext{font-size:13px;opacity:.7;letter-spacing:.1em}
-#quality{margin-top:14px;background:#0008;color:#e8e8e8;border:1px solid #fff5;padding:8px 14px;font:13px system-ui;letter-spacing:.08em;cursor:pointer}
-.touchhint{display:none}.touch .touchhint{display:block}.touch #menu .keys{display:none}
+
+/* loading */
+#loading{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 40%,#1a2019,#050706);z-index:20}
+#loading .t{font:800 clamp(22px,4vw,34px) system-ui;letter-spacing:.3em;margin-bottom:6px}
+#loading .s{font:600 11px var(--mono);letter-spacing:.3em;color:var(--amber);margin-bottom:26px}
+#loadbar{height:3px;background:#ffffff1a;margin-bottom:12px;border-radius:2px;overflow:hidden}#loadbar i{display:block;height:100%;width:0;background:var(--amber);transition:width .3s}
+#loadtext{font:12px var(--mono);color:var(--dim);letter-spacing:.08em}
+
+/* ---------- main menu / pause */
+#menu{position:fixed;inset:0;display:none;align-items:center;justify-content:center;padding:24px;background:linear-gradient(90deg,rgba(4,6,5,.94) 0%,rgba(4,6,5,.82) 45%,rgba(4,6,5,.55) 100%);z-index:12;overflow:auto}
+#menu .wrap{display:grid;grid-template-columns:minmax(300px,520px) minmax(260px,420px);gap:48px;align-items:center;max-width:1040px;width:100%}
+#menu .eyebrow{font:700 11px var(--mono);letter-spacing:.35em;color:var(--amber)}
+#menu h1{margin:8px 0 6px;font-size:clamp(32px,5.2vw,60px);line-height:1;letter-spacing:.06em;font-weight:900}
+#menu .tag{color:var(--dim);margin:0 0 20px;line-height:1.6}
+#menu ol{margin:0 0 6px;padding-left:20px;line-height:1.75;font-size:14px}
+#menu ol li::marker{color:var(--amber);font-family:var(--mono)}
+#menu .opt{font-size:13px;color:var(--dim);font-style:italic;margin:0 0 4px}
+.seg{display:flex;align-items:center;gap:10px;margin-top:14px;font:600 10px var(--mono);letter-spacing:.2em;color:var(--dim)}
+.seg .lbl{width:86px}
+.seg button{cursor:pointer;padding:7px 12px;border:1px solid var(--line);background:transparent;border-radius:3px;font:700 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+.seg button.on{border-color:var(--amber);color:var(--amber);background:#ffc24a14}
+#menu .actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#menu .actions .btn{margin-top:22px}
+.controls{padding:18px 20px}
+.controls h3{margin:0 0 12px;font:700 10px var(--mono);letter-spacing:.3em;color:var(--amber)}
+.controls .grid{display:grid;grid-template-columns:auto 1fr;gap:8px 14px;align-items:center;font-size:13px}
+.controls .grid span:nth-child(odd){display:flex;gap:4px;justify-content:flex-end}
+.controls .note{margin-top:14px;font-size:12px;color:var(--dim);line-height:1.5}
+.touchonly{display:none}
+@media (max-width:860px){#menu .wrap{grid-template-columns:1fr;gap:20px}#menu .controls{display:none}}
+
+/* ---------- touch layout */
+.touch .touchonly{display:block}.touch .desk{display:none}
+.touch #compass{top:6px;width:200px;margin-left:-100px}
+.touch #objectives{font-size:10px;line-height:1.4;max-width:28vw;top:6px;left:8px;padding:5px 8px}.touch #objectives::before{font-size:8px;margin-bottom:2px}
+.touch #radio{top:34px;bottom:auto;max-width:32vw;font-size:10px;padding:5px 8px}
+.touch #vitals{left:auto;right:64px;top:6px;bottom:auto;width:140px;padding:5px 8px}.touch #vitals .row{margin-bottom:3px;font-size:8px}.touch #hpnum{font-size:13px}.touch #stance{margin-top:3px;font-size:9px}
+.touch #hudr{top:64px;bottom:auto;right:64px;min-width:140px;padding:5px 8px}.touch #ammo{font-size:20px}.touch #ammo small{font-size:11px}.touch #weapon{font-size:8px}
+.touch #slots span{min-width:18px;height:14px;font-size:8px;line-height:12px}.touch #nades{display:none}
+.touch #fps{right:70px;top:auto;bottom:6px}
+.touch #toast{top:auto;bottom:40%;font-size:12px}
 body.touch{touch-action:none;-webkit-user-select:none;user-select:none}
-.touch #stance{bottom:auto;top:16px;left:auto;right:150px}.touch #health{bottom:auto;top:40px;left:auto;right:150px;width:120px}.touch #objectives{font-size:11px;max-width:300px}
-.touch #hudr{bottom:auto;top:56px;right:20px}.touch #hudr #ammo{font-size:22px}.touch #radio{bottom:auto;top:10px;font-size:11px;max-width:34vw;padding:6px 10px}.touch #objectives{max-width:30vw}.touch #fps{right:70px}
 </style></head><body>
-<div id="hud"><div id="cross"></div><div id="stance"></div><div id="fps"></div><div id="objectives"></div><div id="markers"></div><div id="radio"></div><div id="prompt2"></div><div id="hold"><i></i></div>
-<div id="hit">✕</div><div id="reload">RELOADING</div>
-<div id="hudr"><div id="weapon"></div><div id="ammo"></div><div id="nades"></div></div>
-<div id="binos"></div><div id="prompt"></div><div id="toast"></div>
-<div id="health"><i></i></div><div id="vig"></div><div id="alarm">ALARM</div>
-<div id="detect"><b></b></div></div>
-<canvas id="map"></canvas><div id="win"><h1>MISSION COMPLETE</h1><div id="stats"></div><p>Refresh to play again</p></div><div id="dead"><h1>MISSION FAILED</h1><p>Click to retry</p></div>
-<div id="loading"><div style="width:min(420px,80vw);text-align:center"><div style="font-size:20px;letter-spacing:.3em;margin-bottom:18px">OPERATION IRON RAIL</div><div id="loadbar"><i></i></div><div id="loadtext">Loading…</div></div></div><div id="menu" style="display:none"><h1>OPERATION IRON RAIL</h1><p>Click to start</p>
-<p style="max-width:640px"><b>Mission:</b> 1) disable the cameras at the security terminal  2) take the ignition codes from the dispatch desk  3) start the supply truck in the east bay. Optional: take out the north sniper. Press M for the map.</p><p class="keys">WASD move · Shift sprint · C crouch · Z prone · Space jump · Q/E lean · LMB fire · RMB aim · R reload · 1-4 weapon · hold G grenade · F/click open crates · B binoculars · O graphics quality · F2 level editor · V debug paths · K disable cameras · Esc pause</p><p class="touchhint">Left thumb: move (push to the edge to sprint) · right thumb: look · drag on FIRE to aim while shooting</p><button id="quality"></button></div>
+<div id="hud" class="off">
+  <div id="markers"></div>
+  <div id="objectives"></div>
+  <div id="compass"><div class="strip"></div></div>
+  <div id="alarm">ALARM · REINFORCEMENTS INBOUND</div>
+  <div id="fps"></div>
+  <div id="cross"><i></i><i></i><i></i><i></i><b></b></div><div id="hit"></div><div id="detect"><b></b></div><div id="reload">RELOADING</div>
+  <div id="vitals" class="panel"><div class="row"><span>HEALTH</span><span id="hpnum">100</span></div><div id="health"><i></i></div><div id="stance"></div></div>
+  <div id="hudr" class="panel"><div id="weapon"></div><div id="ammo"></div><div id="slots"></div><div id="nades"></div></div>
+  <div id="radio" class="panel"></div><div id="prompt" class="panel"></div><div id="prompt2" class="panel"></div><div id="hold"><i></i></div><div id="toast" class="panel"></div>
+  <div id="binos"></div><div id="vig"></div>
+</div>
+<canvas id="map"></canvas>
+<div id="win" class="screen"><h1>MISSION COMPLETE</h1><div class="sub">The truck is through the gate. Echo out.</div><div id="stats"></div><button class="btn" onclick="location.reload()">PLAY AGAIN</button></div>
+<div id="dead" class="screen"><h1>MISSION FAILED</h1><div class="sub">Stay low, move through shadow, and keep cover between you and the towers.</div><button class="btn">RETRY</button></div>
+<div id="loading"><div style="width:min(440px,84vw);text-align:center"><div class="t">IRON RAIL</div><div class="s">OPERATION · DUSK INSERTION</div><div id="loadbar"><i></i></div><div id="loadtext">Loading…</div></div></div>
+<div id="menu"><div class="wrap">
+  <div>
+    <div class="eyebrow" id="menuEyebrow">MISSION 01 · COASTAL FREIGHT YARD</div>
+    <h1 id="menuTitle">OPERATION<br/>IRON RAIL</h1>
+    <p class="tag">Dusk. Fourteen militia, three cameras and a sniper hold the yard. Get in, get the truck, get out. Fewer alarms, fewer bodies, better rank.</p>
+    <ol><li>Disable the cameras at the security terminal</li><li>Take the ignition codes from the dispatch desk</li><li>Start the supply truck in the east bay</li></ol>
+    <p class="opt">Optional: take out the sniper in the north tower.</p>
+    <div class="seg" id="diffSeg"><span class="lbl">DIFFICULTY</span><button data-v="easy">Easy</button><button data-v="normal">Normal</button><button data-v="hard">Hard</button></div>
+    <div class="seg" id="qualSeg"><span class="lbl">GRAPHICS</span><button data-v="auto">Auto</button><button data-v="low">Low</button><button data-v="medium">Med</button><button data-v="high">High</button></div>
+    <div class="actions"><button class="btn" id="startBtn">DEPLOY</button><span class="desk" style="margin-top:22px;font-size:12px;color:var(--dim)">or click anywhere</span></div>
+    <p class="touchonly" style="margin-top:16px;font-size:12px;color:var(--dim);line-height:1.6">Left thumb moves (push past the ring to sprint). Drag anywhere else to look, or drag on FIRE to aim while shooting.</p>
+  </div>
+  <div class="controls panel desk">
+    <h3>CONTROLS</h3>
+    <div class="grid">
+      <span><i class="key">W</i><i class="key">A</i><i class="key">S</i><i class="key">D</i></span><span>Move</span>
+      <span><i class="key">Shift</i></span><span>Sprint (loud)</span>
+      <span><i class="key">C</i><i class="key">Z</i></span><span>Crouch / prone (quiet, harder to spot)</span>
+      <span><i class="key">Space</i></span><span>Jump</span>
+      <span><i class="key">Q</i><i class="key">E</i></span><span>Lean around cover</span>
+      <span><i class="key">LMB</i><i class="key">RMB</i></span><span>Fire / aim down sights</span>
+      <span><i class="key">1</i>–<i class="key">4</i><i class="key">Wheel</i></span><span>Switch weapon</span>
+      <span><i class="key">R</i></span><span>Reload</span>
+      <span><i class="key">G</i></span><span>Hold to aim a grenade, release to throw</span>
+      <span><i class="key">F</i></span><span>Open crates, use terminals (hold)</span>
+      <span><i class="key">B</i></span><span>Binoculars</span>
+      <span><i class="key">M</i></span><span>Map</span>
+      <span><i class="key">Esc</i></span><span>Pause</span>
+    </div>
+    <div class="note">You start with a suppressed pistol. Rifles, SMG, shotgun and grenades are in army crates, and downed guards drop their rifle. Loud guns bring the whole yard. <span style="opacity:.7">F3 shows FPS.</span></div>
+  </div>
+</div></div>
 <script type="module" src="/src/main.ts"></script>
 </body></html>

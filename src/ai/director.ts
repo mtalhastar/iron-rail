@@ -32,7 +32,8 @@ export class AIDirector {
   private pickCover(g: Guard): THREE.Vector3 | null {
     const p = this.player.camPos; let best: THREE.Vector3 | null = null, bd = 1e9, n = 0;
     for (const c of this.cover) {
-      const dg = c.distanceTo(g.pos); if (dg > 18 || dg < 1) continue; if (c.distanceTo(p) < 6 || c.distanceTo(p) > 45) continue;
+      const dg = c.distanceTo(g.pos); if (dg > 10 || dg < 1) continue; const dp = c.distanceTo(p); if (dp < 6 || dp > 45) continue;
+      if (dp > g.pos.distanceTo(p) + 1.5) continue; // never fall back away from the player
       if (++n > 60) break;
       if (this.blocksLos(p, c) && dg < bd) { bd = dg; best = c; }
     }

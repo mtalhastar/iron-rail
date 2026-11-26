@@ -7,6 +7,8 @@ export type Quality = 'low' | 'medium' | 'high';
 export const isTouch = matchMedia('(pointer: coarse)').matches;
 export class Renderer {
   gl: THREE.WebGLRenderer; composer?: EffectComposer; quality: Quality = isTouch ? 'low' : 'high';
+  /** auto: start high (low on touch) and step down while the frame rate stays poor */
+  auto = (localStorage.ironRailQuality ?? 'auto') === 'auto';
   sun!: THREE.DirectionalLight; private scene!: THREE.Scene; private camera!: THREE.PerspectiveCamera; private sunOffset = new THREE.Vector3();
   constructor() {
     // Logarithmic depth keeps the stacked ground layers (asphalt, concrete, dirt a few mm apart) from z-fighting at range.
@@ -31,13 +33,15 @@ export class Renderer {
     this.sun = new THREE.DirectionalLight(0xffa860, 2.6); this.sunOffset.copy(sunDir).multiplyScalar(120); this.sun.castShadow = true;
     Object.assign(this.sun.shadow.camera, { left: -55, right: 55, top: 55, bottom: -55, near: 1, far: 300 }); this.sun.shadow.bias = -0.0004; this.sun.shadow.normalBias = 0.05;
     scene.add(this.sun, this.sun.target);
+    const saved = localStorage.ironRailQuality; if (saved === 'low' || saved === 'medium' || saved === 'high') this.quality = saved;
     this.applyQuality();
     addEventListener('resize', () => { this.gl.setSize(innerWidth, innerHeight); this.composer?.setSize(innerWidth, innerHeight); });
   }
   applyQuality() {
     const q = this.quality; this.sun.shadow.mapSize.set(q === 'high' ? 4096 : q === 'medium' ? 2048 : 1024, q === 'high' ? 4096 : q === 'medium' ? 2048 : 1024);
     this.sun.shadow.map?.dispose(); (this.sun.shadow as any).map = null;
-    this.gl.setPixelRatio(q === 'low' ? 1 : Math.min(devicePixelRatio, 2));
+    // render resolution is the biggest cost on retina screens: cap it per preset (post-processing runs per pixel too)
+    this.gl.setPixelRatio(Math.min(devicePixelRatio, q === 'high' ? 1.5 : q === 'medium' ? 1.15 : 1));
     this.gl.toneMapping = q === 'low' ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping; this.gl.toneMappingExposure = 0.9;
     this.composer?.dispose(); this.composer = undefined;
     if (q !== 'low') {
@@ -51,7 +55,24 @@ export class Renderer {
     }
     this.composer?.setSize(innerWidth, innerHeight);
   }
-  cycleQuality() { this.quality = this.quality === 'high' ? 'medium' : this.quality === 'medium' ? 'low' : 'high'; this.applyQuality(); return this.quality; }
+  setQuality(q: Quality | 'auto') {
+    localStorage.ironRailQuality = q; this.auto = q === 'auto';
+    const next: Quality = q === 'auto' ? (isTouch ? 'low' : 'high') : q;
+    if (next !== this.quality) { this.quality = next; this.applyQuality(); }
+    this.fpsAcc = 0; this.fpsFrames = 0;
+  }
+  private fpsAcc = 0; private fpsFrames = 0; private grace = 3;
+  /** Auto mode: measure 4 s windows; below ~42 fps drop one preset. Returns the new preset when it changed. */
+  autoTune(dt: number): Quality | null {
+    if (!this.auto || this.quality === 'low') return null;
+    if ((this.grace -= dt) > 0) return null; // ignore shader compile hitches right after start / a change
+    this.fpsAcc += dt; this.fpsFrames++;
+    if (this.fpsAcc < 4) return null;
+    const fps = this.fpsFrames / this.fpsAcc; this.fpsAcc = 0; this.fpsFrames = 0;
+    if (fps >= 42) return null;
+    this.quality = this.quality === 'high' ? 'medium' : 'low'; this.applyQuality(); this.grace = 3; return this.quality;
+  }
+  cycleQuality() { this.setQuality(this.quality === 'high' ? 'medium' : this.quality === 'medium' ? 'low' : 'high'); return this.quality; }
   private lightRot = new THREE.Matrix4(); private lightInv = new THREE.Matrix4(); private snap = new THREE.Vector3();
   render(dt: number, focus: THREE.Vector3) {
     // snap the shadow frustum to whole shadow-map texels in light space, so shadow edges stay put instead of crawling while you move

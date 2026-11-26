@@ -3,6 +3,7 @@ import { RAPIER } from '../core/physics';
 import type { Input } from '../core/input';
 import type { WeaponSystem } from '../weapons/weaponSystem';
 import { audio } from '../core/audio';
+import { buildGuardRifle } from '../weapons/gunModels';
 
 export interface CrateLoot { weapon?: 'rifle' | 'smg' | 'shotgun' | 'pistol'; rounds?: number; grenades?: number; label: string; }
 
@@ -11,7 +12,7 @@ const stencil = (text: string) => { const c = document.createElement('canvas'); 
 /** Army crates (interact with F or click) and ammo dropped by dead guards. */
 export class Pickups {
   private crates: { mesh: THREE.Group; lid: THREE.Mesh; pos: THREE.Vector3; loot: CrateLoot; open: boolean; t: number }[] = [];
-  private drops: { mesh: THREE.Mesh; rounds: number }[] = [];
+  private drops: { mesh: THREE.Object3D; glow: THREE.Mesh; rounds: number }[] = [];
   private prompt = document.getElementById('prompt')!; private toastEl = document.getElementById('toast')!; private toastT = 0;
   constructor(private scene: THREE.Scene, private world: RAPIER.World, private camera: THREE.PerspectiveCamera, private weapons: WeaponSystem) {}
 
@@ -24,9 +25,11 @@ export class Pickups {
     this.world.createCollider(RAPIER.ColliderDesc.cuboid(0.6, 0.3, 0.35).setTranslation(x, 0.3, z).setRotation({ x: 0, y: Math.sin(rotY / 2), z: 0, w: Math.cos(rotY / 2) }));
     this.crates.push({ mesh: g, lid, pos: new THREE.Vector3(x, 0.5, z), loot, open: false, t: 0 });
   }
-  drop(at: THREE.Vector3, rounds = 8) {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.12, 0.2), new THREE.MeshStandardMaterial({ color: 0xc8a030, emissive: 0x332200 }));
-    m.position.set(at.x, at.y + 0.1, at.z); this.scene.add(m); this.drops.push({ mesh: m, rounds });
+  /** Rifle dropped by a downed guard: walk over it to take the rifle, or its ammo if you already have one. */
+  drop(at: THREE.Vector3, rounds = 30) {
+    const m = buildGuardRifle(); m.position.set(at.x, at.y + 0.12, at.z); m.rotation.set(0, Math.random() * 6.28, Math.PI / 2);
+    const glow = new THREE.Mesh(new THREE.RingGeometry(0.35, 0.45, 24), new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false })); glow.rotation.x = -Math.PI / 2; glow.position.set(at.x, at.y + 0.03, at.z);
+    this.scene.add(m, glow); this.drops.push({ mesh: m, glow, rounds });
   }
   toast(msg: string) { this.toastEl.textContent = msg; this.toastEl.style.opacity = '1'; this.toastT = 2.5; }
 
@@ -34,9 +37,11 @@ export class Pickups {
     this.toastT -= dt; if (this.toastT <= 0) this.toastEl.style.opacity = '0';
     // ammo drops: walk over them
     for (let i = this.drops.length - 1; i >= 0; i--) {
-      const d = this.drops[i]; d.mesh.rotation.y += dt;
+      const d = this.drops[i]; (d.glow.material as THREE.MeshBasicMaterial).opacity = 0.35 + Math.sin(performance.now() * 0.006) * 0.2;
       if (Math.hypot(d.mesh.position.x - playerPos.x, d.mesh.position.z - playerPos.z) < 1.3) {
-        this.weapons.giveAmmoCurrent(d.rounds); this.scene.remove(d.mesh); this.drops.splice(i, 1); audio.reload('in'); this.toast(`+${d.rounds} rounds`);
+        const had = this.weapons.has('rifle'); this.weapons.giveWeapon('rifle', d.rounds, false); // don't swap a quiet pistol for a loud rifle mid-sneak
+        this.scene.remove(d.mesh, d.glow); this.drops.splice(i, 1); audio.reload('in');
+        this.toast(had ? `+${d.rounds} rifle rounds` : `Picked up RIFLE + ${d.rounds} rounds (press 2, loud: guards will hear it)`);
       }
     }
     // crates: nearest one in front of the camera within 3 m

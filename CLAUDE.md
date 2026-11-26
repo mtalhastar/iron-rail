@@ -14,14 +14,20 @@ Build plan and phase checklist: [PLAN.md](PLAN.md). Read it before picking up "n
 - `src/core`: `input.ts` (keyboard/mouse; pointer lock on desktop, `lock()`/`unlock()` fake it on touch), `render.ts` (renderer, sky, sun, quality presets, shadow texel snapping), `physics.ts`, `audio.ts` (all sounds synthesized with WebAudio, no files), `noise.ts` (sound events guards can hear).
 - `src/player/player.ts`: kinematic capsule controller with stand/crouch/prone, lean, jump.
 - `src/weapons`: `defs.ts` (stats), `weaponSystem.ts` (hitscan, recoil, spread, reload, ADS, grenades, binoculars, HUD), `gunModels.ts` (guns built from curved side profiles, see below), `fx.ts`, `grenade.ts`, `targets.ts` (`Hittable` interface + practice dummies).
+- `index.html`: all HUD, menu (difficulty + graphics selectors, DEPLOY/RESUME), loading, win/death screens and their CSS. Element ids are used by the TS code; keep them.
 - `src/ai`: `guard.ts` (state machine patrol/suspicious/combat/search/dead), `director.ts` (squad, alarm, shooting tokens, reinforcements), `perception.ts`, `nav.ts` (grid navmesh baked from physics), `camera.ts` (security cameras), `characters.ts` (loads `public/models/soldier.glb`, a rigged Mixamo character; `guard.glb` overrides it if present).
 - `src/world`: `levelBuilder.ts` builds everything from `public/level/iron-rail.json`; `batch.ts` merges static geometry per material (few draw calls); `props.ts` (all prop types); `textures.ts` (procedural canvas textures, no downloads); `pickups.ts` (army crates, ammo drops); `lighting.ts` (shadow zones halve detection speed).
 - `src/mission/mission.ts`: objectives, markers, radio lines, map (M), win screen and rank.
+- `src/ui/hud.ts`: per-frame HUD (compass, spread crosshair, health, stance) plus `setText/setHTML/setStyle`, which only touch the DOM when a value changed. Use them for anything updated every frame.
 - `src/ui/touch.ts`: on-screen controls, active only when `(pointer: coarse)` matches. Buttons send synthetic `KeyboardEvent`s so every key handler works; stick holds WASD; drags add to `input.dx/dy`.
 - `src/editor/editor.ts`: top-down level editor (F2, or `?edit`). "Test" saves to localStorage and reloads with `?local=1`.
 - `tools/gen_level.py`: generator for the level JSON.
 
 ## Conventions
+- soldier.glb already faces -Z, the guards' forward. Do NOT rotate the model by PI (that made guards show their backs while shooting).
+- Guard cover (`director.ts pickCover`) only accepts points no further from the player than the guard: guards must not retreat while engaging.
+- Difficulty lives in `ai/config.ts` (`DIFF` is mutated live by `setDifficulty`, saved in localStorage; `?diff=` still works). Graphics: `render.ts` presets low/medium/high plus `auto` (drops a preset under ~42 fps), saved in localStorage; pixel ratio capped per preset.
+- You start with only the pistol. Other guns come from crates; downed guards drop a rifle (goes to slot 2 without auto-equipping).
 - Dense one-line-heavy style; keep new code consistent with it.
 - Static level geometry goes through `Batch` (merged per material). Do not add per-object meshes for static props.
 - Guns, soldiers and dummies must not look like boxes: use `gunModels.ts` helpers (`slab` = rounded outline extruded with bevel, `tube`, `ridged` lathe). Every gun points down -Z, bore on y = 0, `userData.muzzleU` = muzzle distance.
@@ -33,7 +39,7 @@ Build plan and phase checklist: [PLAN.md](PLAN.md). Read it before picking up "n
 Headless Chromium works with `--use-angle=swiftshader --enable-unsafe-swiftshader` (Playwright with a cached `chromium_headless_shell`). Pointer lock is unavailable there: hide `#menu`, set `__game.input.locked = true` to run the player and weapons, or leave it false and move `__game.camera` by hand for still shots (AI only updates while locked). Mobile emulation (`isMobile`, `hasTouch`) turns on the touch controls. Swiftshader's depth buffer is more precise than real GPUs, so z-fighting does not reproduce there; check flicker on real hardware.
 
 ## Controls (desktop)
-WASD, Shift sprint, C crouch, Z prone, Space jump, Q/E lean, LMB fire, RMB aim, R reload, 1-4 weapons, hold G grenade, F or click to open crates, B binoculars, M map, O graphics quality, F2 editor, V AI debug paths, K disable cameras (debug), Esc pause.
+WASD, Shift sprint, C crouch, Z prone, Space jump, Q/E lean, LMB fire, RMB aim, R reload, 1-4 / numpad / mouse wheel weapons, hold G grenade, F or click to open crates, B binoculars, M map, O graphics quality, F3 fps counter, F2 editor, V AI debug paths, K disable cameras (debug), Esc pause.
 
 ## Status
-See PLAN.md. Open items: AI tuning (needs play-testing), real audio samples (sounds are synthesized), bundle is one ~1 MB chunk (could code-split three/rapier).
+See PLAN.md. Open items: AI tuning (needs play-testing), real audio samples (sounds are synthesized), biggest download is rapier-compat with inlined wasm (~4.3 MB, 1.7 MB gzip) - switching to non-compat `@dimforge/rapier3d` + a wasm plugin would cut it; soldier.glb (2.1 MB) could be meshopt/webp-compressed with gltf-transform (MeshoptDecoder in the loader). vite.config splits three/rapier into their own cached chunks; vercel.json sets cache headers.

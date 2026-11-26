@@ -13,11 +13,15 @@ import { Editor } from './editor/editor';
 import { loadAssets } from './ai/characters';
 import { Mission } from './mission/mission';
 import { setupTouch } from './ui/touch';
+import { Hud, setStyle, setText } from './ui/hud';
+import { difficulty, setDifficulty, type Difficulty } from './ai/config';
 
 async function boot() {
   const status = document.getElementById('loading')!;
   const bar = document.querySelector('#loadbar i') as HTMLElement, label = document.getElementById('loadtext')!; let step = 0;
   const say = (t: string) => { label.textContent = t; bar.style.width = `${Math.round((step++ / 6) * 100)}%`; return new Promise(r => setTimeout(r, 16)); };
+  // start the slow downloads/decoding together instead of one after another
+  const physicsP = createPhysics(), assetsP = loadAssets();
   await say('Loading level…');
   const local = new URLSearchParams(location.search).has('local') && localStorage.ironRailLevel;
   const level: LevelDef = local ? JSON.parse(localStorage.ironRailLevel) : await (await fetch('/level/iron-rail.json')).json();
@@ -27,9 +31,9 @@ async function boot() {
   rend.setup(scene, camera);
   addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
 
-  await say('Loading character and weapon models…'); await loadAssets();
+  await say('Loading soldiers and weapons…'); await assetsP;
   await say('Starting physics…');
-  const world = await createPhysics();
+  const world = await physicsP;
   await say('Building the yard…');
   const built = buildLevel(level, scene, world);
 
@@ -49,53 +53,75 @@ async function boot() {
   for (const g of level.guards) ai.addGuard({ ...g, role: g.role ?? 'guard' });
   for (const c of level.cameras) ai.addCamera(c.x, c.y, c.z, c.yaw);
   ai.reinforcementSpawns = level.reinforcements;
-  ai.onGuardDeath = g => pickups.drop(g.pos, 8);
+  ai.onGuardDeath = g => pickups.drop(g.pos, 30);
   const mission = new Mission(scene, camera, player, ai, weapons, level, built.terminals);
   player.hurt = d => { player.health = Math.max(0, player.health - d); vigT = 0.5; };
 
-  const menu = document.getElementById('menu')!, vig = document.getElementById('vig')!, healthBar = document.querySelector('#health i') as HTMLElement;
+  const menu = document.getElementById('menu')!, vig = document.getElementById('vig')!, hudEl = document.getElementById('hud')!;
   const alarmEl = document.getElementById('alarm')!, detect = document.getElementById('detect')!, deadEl = document.getElementById('dead')!;
-  const stanceEl = document.getElementById('stance')!, fpsEl = document.getElementById('fps')!;
-  let vigT = 0;
-  menu.onclick = () => { if (performance.now() - input.unlockedAt > 400) input.lock(); }; deadEl.onclick = () => location.reload();
-  const qBtn = document.getElementById('quality')!, showQ = () => (qBtn.textContent = `Graphics: ${rend.quality}  (tap to change)`); showQ();
-  qBtn.onclick = e => { e.stopPropagation(); rend.cycleQuality(); showQ(); };
+  const fpsEl = document.getElementById('fps')!, toastEl = document.getElementById('toast')!, hud = new Hud();
+  let vigT = 0, started = false, toastT: ReturnType<typeof setTimeout> | undefined;
+  const toast = (msg: string) => { toastEl.textContent = msg; toastEl.style.opacity = '1'; clearTimeout(toastT); toastT = setTimeout(() => (toastEl.style.opacity = '0'), 2600); };
+
+  // ---- menu: start / resume, difficulty and graphics
+  const start = () => { if (performance.now() - input.unlockedAt > 400) input.lock(); };
+  document.getElementById('startBtn')!.onclick = e => { e.stopPropagation(); start(); };
+  menu.onclick = e => { if (!input.touch && !(e.target as HTMLElement).closest('button')) start(); };
+  deadEl.onclick = () => location.reload();
+  const seg = (id: string, current: () => string, pick: (v: string) => void) => {
+    const btns = [...document.querySelectorAll(`#${id} button`)] as HTMLButtonElement[];
+    const paint = () => btns.forEach(b => b.classList.toggle('on', b.dataset.v === current()));
+    btns.forEach(b => (b.onclick = e => { e.stopPropagation(); pick(b.dataset.v!); paint(); })); paint(); return paint;
+  };
+  seg('diffSeg', () => difficulty, v => setDifficulty(v as Difficulty));
+  const paintQ = seg('qualSeg', () => (rend.auto ? 'auto' : rend.quality), v => rend.setQuality(v as any));
+  const showMenu = () => {
+    const show = !input.locked && player.health > 0 && !editor.active && !mission.won;
+    menu.style.display = show ? 'flex' : 'none';
+    if (started) { document.getElementById('menuEyebrow')!.textContent = 'PAUSED'; document.getElementById('startBtn')!.textContent = 'RESUME'; }
+  };
   if (input.touch) document.body.classList.add('touch');
   const touch = setupTouch(input, { cycleWeapon: () => weapons.cycleWeapon() });
-  document.addEventListener('pointerlockchange', () => { menu.style.display = input.locked || player.health <= 0 || editor.active ? 'none' : 'flex'; touch?.show(input.locked && player.health > 0); });
-  const editor = new Editor(level, () => { menu.style.display = input.locked ? 'none' : 'flex'; });
+  document.addEventListener('pointerlockchange', () => {
+    if (input.locked && !started) { started = true; hudEl.classList.remove('off'); }
+    showMenu(); touch?.show(input.locked && player.health > 0);
+  });
+  const editor = new Editor(level, showMenu);
   addEventListener('keydown', e => {
     if (e.code === 'KeyV') ai.toggleDebug(); if (e.code === 'KeyK') ai.cameras.forEach(c => c.disable());
-    if (e.code === 'KeyO') fpsEl.dataset.q = rend.cycleQuality(); if (e.code === 'F2') { input.unlock(); editor.toggle(); }
+    if (e.code === 'KeyO') { toast(`Graphics: ${rend.cycleQuality()}`); paintQ(); }
+    if (e.code === 'F3') { e.preventDefault(); fpsEl.classList.toggle('on'); }
+    if (e.code === 'F2') { input.unlock(); editor.toggle(); }
   });
-  (window as any).__game = { player, ai, input, weapons, scene, rend, built, camera, world };
-  await say('Ready'); status.style.display = 'none'; menu.style.display = 'flex';
+  (window as any).__game = { player, ai, input, weapons, scene, rend, built, camera, world, mission };
+  await say('Ready'); status.style.display = 'none'; showMenu();
   if (new URLSearchParams(location.search).has('edit')) editor.toggle();
 
   let last = performance.now(), acc = 0, frames = 0, time = 0;
   rend.gl.setAnimationLoop(() => {
     const now = performance.now(), dt = Math.min(0.05, (now - last) / 1000); last = now; time += dt;
-    const alive = player.health > 0, paused = mission.mapOpen || mission.won;
-    if (input.locked && alive && !paused) { player.update(dt, input); pickups.update(dt, input, player.pos); weapons.update(dt, input); }
+    const alive = player.health > 0, paused = mission.mapOpen || mission.won, playing = input.locked && alive && !paused;
+    if (playing) { player.update(dt, input); pickups.update(dt, input, player.pos); weapons.update(dt, input); }
     dummies.forEach(d => d.update(dt));
-    if (alive && input.locked && !paused) ai.update(dt);
+    if (playing) ai.update(dt);
     mission.update(dt, input);
     built.update(time);
     if (!alive && deadEl.style.display !== 'flex') { deadEl.style.display = 'flex'; input.unlock(); }
     ai.drawDebug();
-    healthBar.style.width = player.health + '%'; vigT = Math.max(0, vigT - dt); vig.style.opacity = String(Math.max(vigT * 1.6, player.health < 35 ? 0.35 : 0));
-    alarmEl.style.display = ai.alarm ? 'block' : 'none';
+    vigT = Math.max(0, vigT - dt); setStyle(vig, 'opacity', Math.max(vigT * 1.6, player.health < 35 ? 0.35 : 0).toFixed(2));
+    setStyle(alarmEl, 'display', ai.alarm ? 'block' : 'none');
     const th = ai.threat();
     if (th && alive) {
       const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw), dx = th.x - player.pos.x, dz = th.z - player.pos.z;
       const ang = Math.atan2(dx * Math.cos(player.yaw) - dz * Math.sin(player.yaw), dx * fx + dz * fz);
-      detect.style.opacity = String(Math.min(1, 0.3 + th.level / 100)); detect.style.transform = `rotate(${ang}rad)`;
-      (detect.firstElementChild as HTMLElement).style.borderBottomColor = th.level < 50 ? '#ffd23f' : th.level < 100 ? '#ff9a2f' : '#ff3b30';
-    } else detect.style.opacity = '0';
+      setStyle(detect, 'opacity', Math.min(1, 0.3 + th.level / 100).toFixed(2)); setStyle(detect, 'transform', `rotate(${ang.toFixed(3)}rad)`);
+      setStyle(detect.firstElementChild as HTMLElement, 'border-bottom-color', th.level < 50 ? '#ffc24a' : th.level < 100 ? '#ff9a2f' : '#ff4a3d');
+    } else setStyle(detect, 'opacity', '0');
+    hud.update(player.yaw, weapons.spreadNow, player.health, player.stance, player.sprinting);
     rend.render(dt, player.pos);
     input.endFrame();
-    stanceEl.textContent = player.stance + (player.sprinting ? ' · sprint' : '');
-    acc += dt; frames++; if (acc >= 0.5) { fpsEl.textContent = `${Math.round(frames / acc)} fps · ${rend.quality}`; acc = frames = 0; }
+    if (playing) { const q = rend.autoTune(dt); if (q) { toast(`Graphics lowered to ${q} to keep it smooth (change in the pause menu)`); paintQ(); } }
+    acc += dt; frames++; if (acc >= 0.5) { setText(fpsEl, `${Math.round(frames / acc)} fps · ${rend.quality}${rend.auto ? ' (auto)' : ''}`); acc = frames = 0; }
   });
 }
 boot();

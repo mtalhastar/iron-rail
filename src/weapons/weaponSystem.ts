@@ -10,6 +10,7 @@ import type { Hittable } from './targets';
 import { stepGrenade, THROW_SPEED } from './grenade';
 import { assets } from '../ai/characters';
 import { buildGuardRifle, buildPistol, buildShotgun, buildSmg } from './gunModels';
+import { setHTML, setStyle, setText } from '../ui/hud';
 
 interface Ammo { mag: number; reserve: number; }
 interface Grenade { p: THREE.Vector3; v: THREE.Vector3; t: number; mesh: THREE.Mesh; }
@@ -26,6 +27,8 @@ export class WeaponSystem {
   private preview: THREE.Line; private blast: THREE.Mesh[] = [];
   private dummies = new Map<number, Hittable>(); private hudEls: Record<string, HTMLElement>;
   private hitMarkerT = 0; private baseFov = 75;
+  /** current spread in radians, read by the crosshair */
+  spreadNow = 0;
 
   constructor(private scene: THREE.Scene, private world: RAPIER.World, private camera: THREE.PerspectiveCamera, private player: Player, dummies: Map<number, Hittable>) {
     this.dummies = dummies;
@@ -42,7 +45,7 @@ export class WeaponSystem {
     this.flashMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 0.18), new THREE.MeshBasicMaterial({ color: 0xffd080, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
     this.flashMesh.visible = false; this.view.add(this.flashMesh);
     this.preview = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffe080 })); this.preview.visible = false; this.preview.frustumCulled = false; scene.add(this.preview);
-    const ids = ['weapon', 'ammo', 'nades', 'hit', 'binos', 'reload']; this.hudEls = Object.fromEntries(ids.map(i => [i, document.getElementById(i)!]));
+    const ids = ['weapon', 'ammo', 'nades', 'hit', 'binos', 'reload', 'slots', 'cross']; this.hudEls = Object.fromEntries(ids.map(i => [i, document.getElementById(i)!]));
     this.equip(0, true);
   }
 
@@ -71,9 +74,9 @@ export class WeaponSystem {
   }
 
   /** Pickup API used by crates and drops. */
-  giveWeapon(id: string, rounds: number) {
+  giveWeapon(id: string, rounds: number, equip = true) {
     const def = this.order.find(w => w.id === id)!;
-    if (!this.owned.has(id)) { this.owned.add(id); this.ammo[id].mag = def.mag; this.equip(this.order.indexOf(def)); }
+    if (!this.owned.has(id)) { this.owned.add(id); this.ammo[id].mag = def.mag; if (equip) this.equip(this.order.indexOf(def)); }
     this.ammo[id].reserve += rounds;
   }
   giveAmmo(id: string, rounds: number) { if (this.owned.has(id)) this.ammo[id].reserve += rounds; }
@@ -81,7 +84,12 @@ export class WeaponSystem {
   giveAmmoCurrent(rounds: number) { this.ammo[this.w.id].reserve += rounds; }
   has(id: string) { return this.owned.has(id); }
   /** Next owned weapon (touch controls have no number keys). */
-  cycleWeapon() { for (let k = 1; k <= this.order.length; k++) { const i = (this.cur + k) % this.order.length; if (this.owned.has(this.order[i].id)) { if (i !== this.cur) this.equip(i); return; } } }
+  cycleWeapon(dir = 1) {
+    if (this.owned.size < 2) { this.notify('Only the pistol so far: open army crates or take a rifle from a downed guard'); return; }
+    const n = this.order.length; for (let k = 1; k <= n; k++) { const i = (((this.cur + dir * k) % n) + n) % n; if (this.owned.has(this.order[i].id)) { if (i !== this.cur) this.equip(i); return; } }
+  }
+  private notify(msg: string) { const t = document.getElementById('toast')!; t.textContent = msg; t.style.opacity = '1'; clearTimeout(this.notifyT); this.notifyT = setTimeout(() => (t.style.opacity = '0'), 2500); }
+  private notifyT?: ReturnType<typeof setTimeout>;
   get currentId() { return this.w.id; }
   private startReload() {
     if (this.reloading > 0 || this.a.mag === this.w.mag || this.a.reserve <= 0) return;
@@ -151,7 +159,10 @@ export class WeaponSystem {
 
     const canShoot = !this.binoculars && !this.aimingGrenade && this.reloading <= 0 && this.switchT <= 0 && !this.player.sprinting;
     if (!this.binoculars) {
-      for (let i = 0; i < this.order.length; i++) if (input.hit('Digit' + (i + 1)) && this.cur !== i) this.equip(i);
+      for (let i = 0; i < this.order.length; i++) if ((input.hit('Digit' + (i + 1)) || input.hit('Numpad' + (i + 1))) && this.cur !== i) {
+        if (this.owned.has(this.order[i].id)) this.equip(i); else this.notify(`No ${this.order[i].name.toLowerCase()} yet: open army crates or take a rifle from a downed guard`);
+      }
+      if (input.wheel) { this.cycleWeapon(input.wheel > 0 ? 1 : -1); }
       if (input.hit('KeyR')) this.startReload();
       if (input.hit('KeyG') && this.grenades > 0) this.aimingGrenade = true;
     }
@@ -195,12 +206,15 @@ export class WeaponSystem {
     this.rifleMixer?.update(dt);
     this.fx.update(dt);
 
-    // HUD
-    this.hudEls.weapon.textContent = this.w.name + '  ' + this.order.map((x, i) => (this.owned.has(x.id) ? (i === this.cur ? `[${i + 1}]` : ` ${i + 1} `) : ' · ')).join(''); this.hudEls.ammo.textContent = `${this.a.mag} / ${this.a.reserve}`;
-    this.hudEls.nades.textContent = `Grenades ${this.grenades}`;
-    this.hitMarkerT -= dt; this.hudEls.hit.style.opacity = this.hitMarkerT > 0 ? '1' : '0';
-    this.hudEls.binos.style.display = this.binoculars ? 'block' : 'none';
-    this.hudEls.reload.style.display = this.reloading > 0 ? 'block' : 'none';
-    document.getElementById('cross')!.style.opacity = this.ads > 0.5 || this.binoculars ? '0' : '1';
+    // HUD (cached writes: only touches the DOM when something changed)
+    this.spreadNow = this.binoculars ? 0 : this.currentSpread(input);
+    setText(this.hudEls.weapon, this.w.name);
+    setHTML(this.hudEls.ammo, `${this.a.mag}<small> / ${this.a.reserve}</small>`); this.hudEls.ammo.classList.toggle('empty', this.a.mag === 0);
+    setHTML(this.hudEls.slots, this.order.map((x, i) => `<span class="${i === this.cur ? 'cur' : this.owned.has(x.id) ? 'own' : ''}">${i + 1}</span>`).join(''));
+    setText(this.hudEls.nades, `GRENADES ${this.grenades}`);
+    this.hitMarkerT -= dt; setStyle(this.hudEls.hit, 'opacity', this.hitMarkerT > 0 ? '1' : '0');
+    setStyle(this.hudEls.binos, 'display', this.binoculars ? 'block' : 'none');
+    setStyle(this.hudEls.reload, 'display', this.reloading > 0 ? 'block' : 'none');
+    setStyle(this.hudEls.cross, 'opacity', this.ads > 0.5 || this.binoculars || this.aimingGrenade ? '0' : '1');
   }
 }

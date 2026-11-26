@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /**
  * Gun models built from side profiles instead of boxes. Each part is a 2D outline (forward u, up v, in metres) with
@@ -52,8 +53,17 @@ function ridged(r: number, u0: number, u1: number, v: number, mat: THREE.Materia
   const m = new THREE.Mesh(g, mat); m.position.y = v; return m;
 }
 
+/** Merge all parts that share a material into one mesh: a gun becomes ~4 draw calls instead of ~12. */
 function finish(g: THREE.Group, muzzle: number) {
-  g.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) { m.castShadow = true; m.frustumCulled = false; } });
+  const byMat = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  g.updateMatrixWorld(true);
+  for (const o of [...g.children]) {
+    const m = o as THREE.Mesh; if (!m.isMesh) continue;
+    const geo = (m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()).applyMatrix4(m.matrix);
+    for (const k of Object.keys(geo.attributes)) if (!['position', 'normal', 'uv'].includes(k)) geo.deleteAttribute(k);
+    const mat = m.material as THREE.Material; if (!byMat.has(mat)) byMat.set(mat, []); byMat.get(mat)!.push(geo); g.remove(m);
+  }
+  for (const [mat, geos] of byMat) { const merged = mergeGeometries(geos, false); if (!merged) continue; const mesh = new THREE.Mesh(merged, mat); mesh.castShadow = true; mesh.frustumCulled = false; g.add(mesh); }
   g.userData.muzzleU = muzzle; return g;
 }
 

@@ -89,15 +89,16 @@ export class Guard implements Hittable {
   private faceTo(p: THREE.Vector3, dt: number, rate = 8) {
     const want = Math.atan2(-(p.x - this.pos.x), -(p.z - this.pos.z)); let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); this.yaw += d * Math.min(1, dt * rate);
   }
-  private goTo(target: THREE.Vector3, dt: number, speedMul = 1, repath = 0.6) {
+  private stepT = 0; // >0 while the guard actually moved recently (drives walk/run animation)
+  private goTo(target: THREE.Vector3, dt: number, speedMul = 1, repath = 0.6, faceMove = false) {
     this.pathTimer -= dt;
     if (!this.path.length || this.pathTimer <= 0) { if (!this.path.length || this.pathTimer <= 0) { this.path = this.nav.findPath(this.pos, target); this.pathTimer = repath * 4; } }
     const next = this.path[0]; if (!next) return true;
     const dx = next.x - this.pos.x, dz = next.z - this.pos.z, d = Math.hypot(dx, dz);
     if (d < 0.4) { this.path.shift(); return this.path.length === 0 && this.pos.distanceTo(new THREE.Vector3(target.x, this.pos.y, target.z)) < 1.2; }
     const step = Math.min(d, this.speed * speedMul * dt);
-    this.pos.x += dx / d * step; this.pos.z += dz / d * step; this.walkPhase += step * 2.4;
-    if (this.state !== 'combat' || !this.sees) this.faceTo(next, dt);
+    this.pos.x += dx / d * step; this.pos.z += dz / d * step; this.walkPhase += step * 2.4; if (step > 1e-4) this.stepT = 0.15;
+    if (faceMove || this.state !== 'combat' || !this.sees) this.faceTo(next, dt, faceMove ? 10 : 8);
     return false;
   }
 
@@ -173,7 +174,7 @@ export class Guard implements Hittable {
       const moveOK = this.role !== 'sniper';
       // cover logic
       if (moveOK && this.coverPos) {
-        if (this.pos.distanceTo(this.coverPos) > 0.8) { this.goTo(this.coverPos, dt, 1); this.canShoot = false; return; }
+        if (this.pos.distanceTo(this.coverPos) > 0.8) { this.goTo(this.coverPos, dt, 1, 0.6, true); this.canShoot = false; this.wantsShot = false; return; } // run to cover, don't fire on the move
         this.coverWait -= dt; if (this.coverWait > 0 && !this.sees) return;
       }
       if (this.reload > 0) { this.reload -= dt; if (this.reload <= 0) this.mag = 30; return; }
@@ -207,7 +208,7 @@ export class Guard implements Hittable {
     this.tracer.geometry.setFromPoints([from, aim]); this.tracerT = 0.06; this.flash = 0.05; if (!this.rig) this.armR.rotation.x -= 0.1;
     if (this.burst <= 0) {
       this.burstGap = 1.2 + Math.random() * 0.8;
-      if (this.role !== 'sniper' && this.coverTimer <= 0) { const c = Math.random() < 0.7 ? this.coverFn?.(this) : null; if (c) { this.coverPos = c; this.coverWait = 1.5 + Math.random(); this.coverTimer = 4; this.path = []; } else this.coverPos = null; }
+      if (this.role !== 'sniper' && this.coverTimer <= 0) { const c = Math.random() < 0.4 ? this.coverFn?.(this) : null; if (c) { this.coverPos = c; this.coverWait = 1.5 + Math.random(); this.coverTimer = 4; this.path = []; } else this.coverPos = null; }
     }
   }
   coverFn?: (g: Guard) => THREE.Vector3 | null;
@@ -217,7 +218,7 @@ export class Guard implements Hittable {
     if (this.dead) return;
     this.mesh.rotation.y = this.yaw;
     this.body.setNextKinematicTranslation({ x: this.pos.x, y: this.pos.y + 0.9, z: this.pos.z });
-    const moving = this.path.length > 0 && !(this.state === 'patrol' && this.wait > 0);
+    this.stepT -= dt; const moving = this.stepT > 0;
     if (this.rig) {
       const run = this.state === 'combat' || this.state === 'search';
       this.rig.play(moving ? (run ? 'run' : 'walk') : 'idle', moving ? (run ? this.speed / 4.2 : this.speed / 1.5) : 1);

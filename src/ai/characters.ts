@@ -21,7 +21,7 @@ export class Rig {
   group = new THREE.Group(); mixer: THREE.AnimationMixer; private actions: Record<string, THREE.AnimationAction> = {}; private cur = ''; materials: THREE.MeshStandardMaterial[] = [];
   rightArm?: THREE.Bone; leftArm?: THREE.Bone; rightFore?: THREE.Bone; leftFore?: THREE.Bone; spine?: THREE.Bone; head?: THREE.Bone; hand?: THREE.Bone;
   constructor(tint: number) {
-    const src = assets.soldier!, model = clone(src.scene); model.rotation.y = Math.PI; this.group.add(model);
+    const src = assets.soldier!, model = clone(src.scene); // soldier.glb already faces -Z, the guards' forward: no extra turn this.group.add(model);
     model.traverse(o => {
       const m = o as THREE.Mesh; if (m.isMesh) { m.castShadow = true; m.frustumCulled = false; const mats = (Array.isArray(m.material) ? m.material : [m.material]).map(x => { const c = (x as THREE.MeshStandardMaterial).clone(); if (!/visor/i.test(c.name)) c.color.set(tint); c.roughness = 0.75; this.materials.push(c); return c; }); m.material = Array.isArray(m.material) ? mats : mats[0]; }
       const b = o as THREE.Bone; if (b.isBone) { const n = b.name.replace(/^mixamorig:?/, ''); if (n === 'RightArm') this.rightArm = b; else if (n === 'LeftArm') this.leftArm = b; else if (n === 'RightForeArm') this.rightFore = b; else if (n === 'LeftForeArm') this.leftFore = b; else if (n === 'Spine1') this.spine = b; else if (n === 'Head') this.head = b; else if (n === 'RightHand') this.hand = b; }

@@ -42,11 +42,11 @@ export class Mission {
     if (o.id === 'sniper') this.say('Echo: Sniper down. The north side is clear.');
   }
   private win() {
-    this.won = true; if (document.pointerLockElement) document.exitPointerLock(); document.body.classList.add('won'); const w = this.weapons, acc = w.shots ? Math.round(100 * w.hits / w.shots) : 0, alarms = this.ai.alarmsRaised, kills = this.ai.kills;
+    this.won = true; if (document.pointerLockElement) document.exitPointerLock(); document.body.classList.add('won'); document.getElementById('hud')!.classList.add('off'); const w = this.weapons, acc = w.shots ? Math.round(100 * w.hits / w.shots) : 0, alarms = this.ai.alarmsRaised, kills = this.ai.kills;
     const rank = alarms === 0 && kills <= 3 ? 'GHOST' : alarms <= 1 && kills <= 8 ? 'OPERATOR' : 'SOLDIER';
     const m = Math.floor(this.time / 60), s = Math.floor(this.time % 60);
     document.getElementById('win')!.style.display = 'flex';
-    document.getElementById('stats')!.innerHTML = `<div>Time <b>${m}:${String(s).padStart(2, '0')}</b></div><div>Kills <b>${kills}</b></div><div>Alarms raised <b>${alarms}</b></div><div>Accuracy <b>${acc}%</b></div><div class="rank">${rank}</div>`;
+    document.getElementById('stats')!.innerHTML = `<div>Time<b>${m}:${String(s).padStart(2, '0')}</b></div><div>Kills<b>${kills}</b></div><div>Alarms<b>${alarms}</b></div><div>Accuracy<b>${acc}%</b></div><div class="rank">${rank}</div>`;
   }
 
   update(dt: number, input: Input) {
