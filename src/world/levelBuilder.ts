@@ -40,6 +40,8 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
     const mat = material(t, color, 1, 0).clone(); mat.polygonOffset = true; mat.polygonOffsetFactor = -layer; mat.polygonOffsetUnits = -layer * 4;
     const m = new THREE.Mesh(g, mat); m.position.set(x, y, z); m.receiveShadow = true; m.renderOrder = layer; scene.add(m);
   };
+  // countryside beyond the yard (plain, fog hides its far edge) so the flyover never shows the world ending; stops at the shoreline
+  { const g = new THREE.PlaneGeometry(2400, 1290).rotateX(-Math.PI / 2), m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x4c5638, roughness: 1, polygonOffset: true, polygonOffsetFactor: 3, polygonOffsetUnits: 12 })); m.position.set(0, -0.08, 90 - 645); scene.add(m); }
   flat('grass', 0, 0, GX * 2, GZ * 2, -0.02, 0xa8b090, -2);
   flat('gravel', 0, 0, 200, 140, 0.0, 0xd8d0c4, 0);
   const order = level.ground.map((g, i) => ({ g, i })).sort((a, b) => a.g.y - b.g.y || a.i - b.i);

@@ -102,8 +102,20 @@ button{font:inherit;color:inherit}
 #loadtext{font:12px var(--mono);color:var(--dim);letter-spacing:.08em}
 
 /* ---------- main menu / pause */
-#menu{position:fixed;inset:0;display:none;align-items:center;justify-content:center;padding:24px;background:linear-gradient(90deg,rgba(4,6,5,.94) 0%,rgba(4,6,5,.82) 45%,rgba(4,6,5,.55) 100%);z-index:12;overflow:auto}
-#menu .wrap{display:grid;grid-template-columns:minmax(300px,520px) minmax(260px,420px);gap:48px;align-items:center;max-width:1040px;width:100%}
+#menu{position:fixed;inset:0;display:none;align-items:center;justify-content:flex-start;padding:24px 6vw;background:linear-gradient(90deg,rgba(4,6,5,.9) 0%,rgba(4,6,5,.62) 34%,rgba(4,6,5,0) 62%);z-index:12;overflow:auto}
+body.started #menu{background:rgba(4,6,5,.72);justify-content:center}
+/* cinematic title: letterbox bars + caption while the camera flies over the yard */
+body.intro::before,body.intro::after{content:'';position:fixed;left:0;right:0;height:9vh;background:#000;z-index:11;transition:height 1.2s cubic-bezier(.6,0,.2,1)}
+body.intro::before{top:0}body.intro::after{bottom:0}
+body.intro.started::before,body.intro.started::after{height:0}
+#menu .cap{position:fixed;right:5vw;bottom:calc(9vh + 18px);text-align:right;font:600 11px var(--mono);letter-spacing:.3em;color:var(--dim);pointer-events:none}
+#menu .cap b{display:block;color:var(--ink);font-size:13px;margin-bottom:4px}
+body.started #menu .cap{display:none}
+#menu .wrap>div:first-child>*{animation:rise .9s cubic-bezier(.2,.7,.2,1) both}
+#menu .wrap>div:first-child>*:nth-child(2){animation-delay:.12s}#menu .wrap>div:first-child>*:nth-child(3){animation-delay:.24s}#menu .wrap>div:first-child>*:nth-child(n+4){animation-delay:.36s}
+@keyframes rise{from{opacity:0;transform:translateY(14px)}}
+#menu .controls{display:none}body.showctrl #menu .controls{display:block;animation:rise .4s both;background:rgba(8,11,10,.88)}
+#menu .wrap{display:grid;grid-template-columns:minmax(300px,520px) minmax(260px,420px);gap:48px;align-items:center;max-width:1040px}
 #menu .eyebrow{font:700 11px var(--mono);letter-spacing:.35em;color:var(--amber)}
 #menu h1{margin:8px 0 6px;font-size:clamp(32px,5.2vw,60px);line-height:1;letter-spacing:.06em;font-weight:900}
 #menu .tag{color:var(--dim);margin:0 0 20px;line-height:1.6}
@@ -122,7 +134,7 @@ button{font:inherit;color:inherit}
 .controls .grid span:nth-child(odd){display:flex;gap:4px;justify-content:flex-end}
 .controls .note{margin-top:14px;font-size:12px;color:var(--dim);line-height:1.5}
 .touchonly{display:none}
-@media (max-width:860px){#menu .wrap{grid-template-columns:1fr;gap:20px}#menu .controls{display:none}}
+@media (max-width:860px){#menu .wrap{grid-template-columns:1fr;gap:20px}body.showctrl #menu .controls{display:none}#menu .cap{display:none}}
 
 /* ---------- touch layout */
 .touch .touchonly{display:block}.touch .desk{display:none}
@@ -152,7 +164,7 @@ body.touch{touch-action:none;-webkit-user-select:none;user-select:none}
 <div id="win" class="screen"><h1>MISSION COMPLETE</h1><div class="sub">The truck is through the gate. Echo out.</div><div id="stats"></div><button class="btn" onclick="location.reload()">PLAY AGAIN</button></div>
 <div id="dead" class="screen"><h1>MISSION FAILED</h1><div class="sub">Stay low, move through shadow, and keep cover between you and the towers.</div><button class="btn">RETRY</button></div>
 <div id="loading"><div style="width:min(440px,84vw);text-align:center"><div class="t">IRON RAIL</div><div class="s">OPERATION · DUSK INSERTION</div><div id="loadbar"><i></i></div><div id="loadtext">Loading…</div></div></div>
-<div id="menu"><div class="wrap">
+<div id="menu"><div class="cap"><b>COASTAL FREIGHT YARD</b>DUSK · 14 HOSTILES · 3 CAMERAS · 1 SNIPER</div><div class="wrap">
   <div>
     <div class="eyebrow" id="menuEyebrow">MISSION 01 · COASTAL FREIGHT YARD</div>
     <h1 id="menuTitle">OPERATION<br/>IRON RAIL</h1>
@@ -161,7 +173,7 @@ body.touch{touch-action:none;-webkit-user-select:none;user-select:none}
     <p class="opt">Optional: take out the sniper in the north tower.</p>
     <div class="seg" id="diffSeg"><span class="lbl">DIFFICULTY</span><button data-v="easy">Easy</button><button data-v="normal">Normal</button><button data-v="hard">Hard</button></div>
     <div class="seg" id="qualSeg"><span class="lbl">GRAPHICS</span><button data-v="auto">Auto</button><button data-v="low">Low</button><button data-v="medium">Med</button><button data-v="high">High</button></div>
-    <div class="actions"><button class="btn" id="startBtn">DEPLOY</button><span class="desk" style="margin-top:22px;font-size:12px;color:var(--dim)">or click anywhere</span></div>
+    <div class="actions"><button class="btn" id="startBtn">DEPLOY</button><button class="btn ghost desk" id="ctrlBtn">CONTROLS</button></div>
     <p class="touchonly" style="margin-top:16px;font-size:12px;color:var(--dim);line-height:1.6">Left thumb moves (push past the ring to sprint). Drag anywhere else to look, or drag on FIRE to aim while shooting.</p>
   </div>
   <div class="controls panel desk">

@@ -66,7 +66,7 @@ async function boot() {
   // ---- menu: start / resume, difficulty and graphics
   const start = () => { if (performance.now() - input.unlockedAt > 400) input.lock(); };
   document.getElementById('startBtn')!.onclick = e => { e.stopPropagation(); start(); };
-  menu.onclick = e => { if (!input.touch && !(e.target as HTMLElement).closest('button')) start(); };
+  menu.onclick = e => { if (started && !input.touch && !(e.target as HTMLElement).closest('button')) start(); }; // paused: click anywhere resumes
   deadEl.onclick = () => location.reload();
   const seg = (id: string, current: () => string, pick: (v: string) => void) => {
     const btns = [...document.querySelectorAll(`#${id} button`)] as HTMLButtonElement[];
@@ -83,7 +83,7 @@ async function boot() {
   if (input.touch) document.body.classList.add('touch');
   const touch = setupTouch(input, { cycleWeapon: () => weapons.cycleWeapon() });
   document.addEventListener('pointerlockchange', () => {
-    if (input.locked && !started) { started = true; hudEl.classList.remove('off'); }
+    if (input.locked && !started) { started = true; document.body.classList.add('started'); }
     showMenu(); touch?.show(input.locked && player.health > 0);
   });
   const editor = new Editor(level, showMenu);
@@ -94,14 +94,34 @@ async function boot() {
     if (e.code === 'F2') { input.unlock(); editor.toggle(); }
   });
   (window as any).__game = { player, ai, input, weapons, scene, rend, built, camera, world, mission };
+  weapons['view'].visible = false; // no gun floating in the flyover
+  document.getElementById('ctrlBtn')!.onclick = e => { e.stopPropagation(); document.body.classList.toggle('showctrl'); };
   await say('Ready'); status.style.display = 'none'; showMenu();
   if (new URLSearchParams(location.search).has('edit')) editor.toggle();
+
+  // ---- title-screen flyover: orbit high over the whole yard until the first DEPLOY, then swoop into the player's eyes
+  const yard = new THREE.Vector3((bd.minX + bd.maxX) / 2, 0, (bd.minZ + bd.maxZ) / 2), span = Math.max(bd.maxX - bd.minX, bd.maxZ - bd.minZ);
+  const look = new THREE.Vector3(), fromPos = new THREE.Vector3(), fromQ = new THREE.Quaternion(); let introT = 0, swoop = 1;
+  const orbit = (t: number) => {
+    const a = t * 0.045 + 2.4, r = span * 0.62 + Math.sin(t * 0.11) * span * 0.08, h = 62 + Math.sin(t * 0.07) * 14;
+    camera.position.set(yard.x + Math.cos(a) * r, h, yard.z + Math.sin(a) * r * 0.8);
+    look.set(yard.x + Math.sin(t * 0.05) * 18, 0, yard.z + Math.cos(t * 0.04) * 12); camera.lookAt(look);
+  };
+  document.addEventListener('pointerlockchange', () => { if (input.locked && swoop === 1 && introT > 0) { fromPos.copy(camera.position); fromQ.copy(camera.quaternion); swoop = 0; } });
+  document.body.classList.add('intro');
 
   let last = performance.now(), acc = 0, frames = 0, time = 0;
   rend.gl.setAnimationLoop(() => {
     const now = performance.now(), dt = Math.min(0.05, (now - last) / 1000); last = now; time += dt;
     const alive = player.health > 0, paused = mission.mapOpen || mission.won, playing = input.locked && alive && !paused;
+    if (!started) { introT += dt; orbit(introT); ai.guards.forEach(g => g.animate(dt)); }
     if (playing) { player.update(dt, input); pickups.update(dt, input, player.pos); weapons.update(dt, input); }
+    if (started && swoop < 1) { // blend from the flyover pose into the first-person view
+      swoop = Math.min(1, swoop + dt / 1.6); const k = 1 - Math.pow(1 - swoop, 3);
+      camera.position.lerpVectors(fromPos, camera.position.clone(), k); camera.quaternion.slerpQuaternions(fromQ, camera.quaternion.clone(), k);
+      if (swoop === 1) { document.body.classList.remove('intro'); hudEl.classList.remove('off'); }
+      weapons['view'].visible = false; // gun and HUD appear once the camera has landed
+    }
     dummies.forEach(d => d.update(dt));
     if (playing) ai.update(dt);
     mission.update(dt, input);
@@ -118,7 +138,7 @@ async function boot() {
       setStyle(detect.firstElementChild as HTMLElement, 'border-bottom-color', th.level < 50 ? '#ffc24a' : th.level < 100 ? '#ff9a2f' : '#ff4a3d');
     } else setStyle(detect, 'opacity', '0');
     hud.update(player.yaw, weapons.spreadNow, player.health, player.stance, player.sprinting);
-    rend.render(dt, player.pos);
+    rend.render(dt, started ? player.pos : yard); // keep the shadow area over the yard during the flyover
     input.endFrame();
     if (playing) { const q = rend.autoTune(dt); if (q) { toast(`Graphics lowered to ${q} to keep it smooth (change in the pause menu)`); paintQ(); } }
     acc += dt; frames++; if (acc >= 0.5) { setText(fpsEl, `${Math.round(frames / acc)} fps · ${rend.quality}${rend.auto ? ' (auto)' : ''}`); acc = frames = 0; }
