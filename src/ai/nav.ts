@@ -56,7 +56,7 @@ export class NavGrid {
     const cells: THREE.Vector3[] = []; for (let c = goal; c !== -1; c = came[c]) cells.push(this.center(c % W, (c / W) | 0));
     cells.reverse();
     // string-pull: skip waypoints that have a clear straight line
-    const out: THREE.Vector3[] = []; let anchor = from.clone(), i = 0;
+    const out: THREE.Vector3[] = []; let anchor = from.clone(), i = cells.length > 1 ? 1 : 0;
     while (i < cells.length) {
       let j = cells.length - 1; while (j > i && !this.lineClear(anchor, cells[j])) j--;
       out.push(cells[j]); anchor = cells[j]; i = j + 1;

@@ -66,6 +66,8 @@ export class Guard implements Hittable {
   get range() { return this.role === 'sniper' ? VISION.sniperRange : VISION.range; }
   get speed() { return this.state === 'combat' ? 3.6 : this.state === 'search' ? 2.8 : this.state === 'suspicious' ? 2.0 : 1.4; }
   get dead() { return this.state === 'dead'; }
+  /** Guards placed up high (watchtowers) and snipers hold their post: they turn and shoot but never walk (they'd walk on air). */
+  get posted() { return this.role === 'sniper' || (this.o.y ?? 0) > 0.5; }
 
   takeHit(dmg: number, head: boolean) {
     if (this.dead) return;
@@ -83,21 +85,30 @@ export class Guard implements Hittable {
   }
   setIcon(s: '?' | '!' | null) { this.icon.visible = !!s; if (s) (this.icon.material as THREE.SpriteMaterial).map = TEX[s]; }
   enterCombat() { if (this.state !== 'combat') { barks.say('contact', this.id, this.pos, true); this.state = 'combat'; this.reactT = DIFF.reaction; this.burst = 0; this.burstGap = 0; this.coverPos = null; this.stateT = 0; this.alarmT = 0; this.setIcon('!'); audio.voice(); } this.awareness = 100; }
-  enterSuspicious(at: THREE.Vector3) { if (this.state === 'patrol') { barks.say('suspicious', this.id, this.pos); this.state = 'suspicious'; this.stateT = 0; this.setIcon('?'); audio.voice(); } if (this.state === 'suspicious') { this.heardPos = at.clone(); this.stateT = 0; this.path = []; } }
+  enterSuspicious(at: THREE.Vector3) { if (this.state === 'patrol') { barks.say('suspicious', this.id, this.pos); this.state = 'suspicious'; this.stateT = 0; this.setIcon('?'); audio.voice(); } if (this.state === 'suspicious') { this.heardPos = at.clone(); this.stateT = 0; this.path = []; this.arrived = false; } }
   /** Squad intel / alarm: go check where the player was last known. */
-  receiveIntel(at: THREE.Vector3) { if (this.dead || this.state === 'combat') return; this.lastKnown.copy(at); this.hasLast = true; this.state = 'search'; this.stateT = 0; this.path = []; this.searchPoints = []; this.setIcon('?'); }
+  receiveIntel(at: THREE.Vector3) { if (this.dead || this.state === 'combat') return; this.lastKnown.copy(at); this.hasLast = true; this.state = 'search'; this.stateT = 0; this.path = []; this.arrived = false; this.searchPoints = []; this.setIcon('?'); }
   hear(at: THREE.Vector3) { if (!this.dead && (this.state === 'patrol' || this.state === 'suspicious')) this.enterSuspicious(at); else if (this.state === 'search') { this.lastKnown.copy(at); this.hasLast = true; } }
 
   private faceTo(p: THREE.Vector3, dt: number, rate = 8) {
     const want = Math.atan2(-(p.x - this.pos.x), -(p.z - this.pos.z)); let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); this.yaw += d * Math.min(1, dt * rate);
   }
   private stepT = 0; private lastFoot = 0; // >0 while the guard actually moved recently (drives walk/run animation)
+  private pathGoal = new THREE.Vector3(1e9, 0, 1e9); private arrived = false;
+  /** Walk toward target along the nav grid. Returns true once there (or as close as the grid allows). */
   private goTo(target: THREE.Vector3, dt: number, speedMul = 1, repath = 0.6, faceMove = false) {
+    if (this.posted) { this.faceTo(target, dt, 3); return true; }
     this.pathTimer -= dt;
-    if (!this.path.length || this.pathTimer <= 0) { if (!this.path.length || this.pathTimer <= 0) { this.path = this.nav.findPath(this.pos, target); this.pathTimer = repath * 4; } }
-    const next = this.path[0]; if (!next) return true;
+    const newGoal = this.pathGoal.distanceToSquared(target) > 1;
+    // re-plan when the goal changed (and the old route is spent or stale), or periodically while still travelling;
+    // an unreachable goal is planned once and then treated as reached, instead of re-running A* every frame
+    if ((newGoal && (!this.path.length || this.pathTimer <= 0)) || (this.path.length && this.pathTimer <= 0) || (!this.path.length && !this.arrived)) {
+      this.path = this.nav.findPath(this.pos, target); this.pathGoal.copy(target); this.pathTimer = repath * 4; this.arrived = false;
+      if (!this.path.length) { this.arrived = true; return true; }
+    }
+    const next = this.path[0]; if (!next) { this.arrived = true; return true; }
     const dx = next.x - this.pos.x, dz = next.z - this.pos.z, d = Math.hypot(dx, dz);
-    if (d < 0.4) { this.path.shift(); return this.path.length === 0 && this.pos.distanceTo(new THREE.Vector3(target.x, this.pos.y, target.z)) < 1.2; }
+    if (d < 0.4) { this.path.shift(); if (!this.path.length) { this.arrived = true; return true; } return false; }
     const step = Math.min(d, this.speed * speedMul * dt);
     this.pos.x += dx / d * step; this.pos.z += dz / d * step; this.walkPhase += step * 2.4; if (step > 1e-4) this.stepT = 0.15;
     if (faceMove || this.state !== 'combat' || !this.sees) this.faceTo(next, dt, faceMove ? 10 : 8);
@@ -124,7 +135,7 @@ export class Guard implements Hittable {
     for (const o of others) if (o.dead && !this.reportedBody.has(o.id) && this.state !== 'combat' && o.pos.distanceTo(this.pos) < 25) {
       const d = new THREE.Vector3().subVectors(o.pos, this.pos), fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw);
       if ((fx * d.x + fz * d.z) / (Math.hypot(d.x, d.z) || 1) > 0.5 && !ctx.world.castRay(new RAPIER.Ray(this.eye, d.clone().setY(0.4 - 1.6).normalize()), d.length() - 0.5, true, undefined, undefined, this.collider, undefined, c => c !== p.col)) {
-        this.reportedBody.add(o.id); barks.say('body', this.id, this.pos, true); this.state = 'search'; this.lastKnown.copy(o.pos); this.hasLast = true; this.stateT = 0; this.path = []; this.searchPoints = []; this.setIcon('?'); audio.voice();
+        this.reportedBody.add(o.id); barks.say('body', this.id, this.pos, true); this.state = 'search'; this.lastKnown.copy(o.pos); this.hasLast = true; this.stateT = 0; this.path = []; this.arrived = false; this.searchPoints = []; this.setIcon('?'); audio.voice();
         for (const g of others) if (!g.dead && g !== this && g.pos.distanceTo(this.pos) < 30) g.receiveIntel(o.pos);
       }
     }
@@ -135,7 +146,7 @@ export class Guard implements Hittable {
       case 'suspicious': {
         const at = this.heardPos ?? this.lastKnown; this.raise(true);
         if (this.pos.distanceTo(at) > 2) this.goTo(at, dt, 1); else this.faceTo(at, dt, 3);
-        if (this.stateT > 10 && !this.sees) { barks.say('clear', this.id, this.pos); this.state = 'patrol'; this.setIcon(null); this.awareness = 0; this.path = []; this.heardPos = null; }
+        if (this.stateT > 10 && !this.sees) { barks.say('clear', this.id, this.pos); this.state = 'patrol'; this.setIcon(null); this.awareness = 0; this.path = []; this.arrived = false; this.heardPos = null; }
         break;
       }
       case 'search': this.doSearch(dt, coverFor); break;
@@ -152,7 +163,7 @@ export class Guard implements Hittable {
     }
     if (this.wait > 0) { this.wait -= dt; this.lookT += dt; this.yaw += Math.sin(this.lookT * 1.3) * dt * 0.9; return; }
     const t = this.route[this.wp];
-    if (this.goTo(t, dt)) { this.wp = (this.wp + 1) % this.route.length; this.wait = 1.5 + Math.random() * 2.5; this.path = []; }
+    if (this.goTo(t, dt)) { this.wp = (this.wp + 1) % this.route.length; this.wait = 1.5 + Math.random() * 2.5; this.path = []; this.arrived = false; }
   }
   private doSearch(dt: number, coverFor: (g: Guard) => THREE.Vector3 | null) {
     this.raise(true);
@@ -161,9 +172,9 @@ export class Guard implements Hittable {
       for (let i = 0; i < 3; i++) { const a = Math.random() * 6.28, r = 4 + Math.random() * 6; this.searchPoints.push(new THREE.Vector3(this.lastKnown.x + Math.cos(a) * r, 0, this.lastKnown.z + Math.sin(a) * r)); }
     }
     const t = this.searchPoints[0];
-    if (t) { if (this.goTo(t, dt, 1)) { this.searchPoints.shift(); this.path = []; this.wait = 1.2; } }
+    if (t) { if (this.goTo(t, dt, 1)) { this.searchPoints.shift(); this.path = []; this.arrived = false; this.wait = 1.2; } }
     if (this.wait > 0 && !t) this.wait -= dt;
-    if (this.stateT > 30 || (!this.searchPoints.length && this.stateT > 4)) { barks.say('clear', this.id, this.pos); this.state = 'patrol'; this.setIcon(null); this.awareness = 30; this.path = []; this.hasLast = false; this.searchPoints = []; }
+    if (this.stateT > 30 || (!this.searchPoints.length && this.stateT > 4)) { barks.say('clear', this.id, this.pos); this.state = 'patrol'; this.setIcon(null); this.awareness = 30; this.path = []; this.arrived = false; this.hasLast = false; this.searchPoints = []; }
   }
   private doCombat(dt: number, ctx: Ctx, others: Guard[], onAlarm: () => void, share: (g: Guard) => void, coverFor: (g: Guard) => THREE.Vector3 | null, tokenFree: () => boolean) {
     this.raise(true);
@@ -174,7 +185,7 @@ export class Guard implements Hittable {
     if (this.sees) {
       if (Math.random() < dt / 12) barks.say('taunt', this.id, this.pos);
       this.faceTo(p.pos, dt, 12);
-      const moveOK = this.role !== 'sniper';
+      const moveOK = !this.posted;
       // cover logic
       if (moveOK && this.coverPos) {
         if (this.pos.distanceTo(this.coverPos) > 0.8) { this.goTo(this.coverPos, dt, 1, 0.6, true); this.canShoot = false; this.wantsShot = false; return; } // run to cover, don't fire on the move
@@ -185,11 +196,11 @@ export class Guard implements Hittable {
       // request a token: at most 3 guards fire at once (director sets canShoot)
       this.wantsShot = true;
       if (this.canShoot || (this.burst > 0 && tokenFree())) this.shoot(ctx, dt);
-      else if (moveOK && toP > 15) this.goTo(p.pos, dt * 0.5, 0.5); // flank/advance slowly while waiting
+      else if (moveOK && toP > 28) this.goTo(p.pos, dt, 0.6); // only close in from long range; otherwise hold and keep aiming
     } else {
       this.wantsShot = false; this.canShoot = false;
-      if (this.lastSeen > 5) { barks.say('search', this.id, this.pos); this.state = 'search'; this.stateT = 0; this.path = []; this.searchPoints = []; this.setIcon('?'); this.awareness = 60; return; }
-      if (this.role === 'sniper') { this.faceTo(this.lastKnown, dt, 3); return; }
+      if (this.lastSeen > 5) { barks.say('search', this.id, this.pos); this.state = 'search'; this.stateT = 0; this.path = []; this.arrived = false; this.searchPoints = []; this.setIcon('?'); this.awareness = 60; return; }
+      if (this.posted) { this.faceTo(this.lastKnown, dt, 3); return; }
       if (this.coverPos && this.coverWait > 0) { this.coverWait -= dt; if (this.pos.distanceTo(this.coverPos) > 0.8) this.goTo(this.coverPos, dt); return; }
       this.goTo(this.lastKnown, dt, 1); // peek out / flank toward last known
     }
@@ -211,7 +222,7 @@ export class Guard implements Hittable {
     this.tracer.geometry.setFromPoints([from, aim]); this.tracerT = 0.06; this.flash = 0.05; if (!this.rig) this.armR.rotation.x -= 0.1;
     if (this.burst <= 0) {
       this.burstGap = 1.2 + Math.random() * 0.8;
-      if (this.role !== 'sniper' && this.coverTimer <= 0) { const c = Math.random() < 0.4 ? this.coverFn?.(this) : null; if (c) { this.coverPos = c; this.coverWait = 1.5 + Math.random(); this.coverTimer = 4; this.path = []; } else this.coverPos = null; }
+      if (!this.posted && this.coverTimer <= 0) { const c = Math.random() < 0.35 ? this.coverFn?.(this) : null; if (c) { this.coverPos = c; this.coverWait = 3 + Math.random() * 2; this.coverTimer = 9; this.path = []; this.arrived = false; } }
     }
   }
   coverFn?: (g: Guard) => THREE.Vector3 | null;

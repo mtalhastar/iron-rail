@@ -101,7 +101,7 @@ async function boot() {
     if (e.code === 'F3') { e.preventDefault(); fpsEl.classList.toggle('on'); }
     if (e.code === 'F2') { input.unlock(); editor.toggle(); }
   });
-  (window as any).__game = { player, ai, input, weapons, scene, rend, built, camera, world, mission, music };
+  (window as any).__game = { player, ai, input, weapons, pickups, scene, rend, built, camera, world, mission, music };
   weapons['view'].visible = false; // no gun floating in the flyover
   document.getElementById('ctrlBtn')!.onclick = e => { e.stopPropagation(); document.body.classList.toggle('showctrl'); };
   await say('Ready'); status.style.display = 'none'; showMenu();

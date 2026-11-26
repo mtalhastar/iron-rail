@@ -16,6 +16,7 @@ export function setupTouch(input: Input, actions: { cycleWeapon(): void }) {
 #touch .knob{position:absolute;left:50%;top:50%;width:52px;height:52px;margin:-26px 0 0 -26px;border-radius:50%;background:#fff5}
 #touch .btn{position:absolute;width:58px;height:58px;border-radius:50%;background:#0006;border:1.5px solid #fff6;color:#fff;font:600 11px system-ui;letter-spacing:.06em;display:flex;align-items:center;justify-content:center;text-align:center;user-select:none;-webkit-user-select:none}
 #touch .btn.on{background:#ffd23f88;border-color:#ffd23f}
+#touch .btn.ready{border-color:#5dd66a;background:#5dd66a55;animation:usepulse 1s infinite}@keyframes usepulse{50%{transform:scale(1.08)}}
 #touch .btn.big{width:84px;height:84px;font-size:13px;background:#a0201c66;border-color:#ff8a7a}
 #touch .btn.sm{width:46px;height:40px;border-radius:10px;font-size:10px}
 body.won #touch{display:none!important}`;
@@ -71,7 +72,9 @@ body.won #touch{display:none!important}`;
   press('CROUCH', 'KeyC', 104, 118);
   press('PRONE', 'KeyZ', 170, 104);
   press('RELOAD', 'KeyR', 200, 24);
-  press('USE', 'KeyF', 236, 96);
+  const use = hold('USE', 'KeyF', 236, 96); // hold: terminals and the truck need F held
+  const prompts = [document.getElementById('prompt')!, document.getElementById('prompt2')!];
+  setInterval(() => use.classList.toggle('ready', prompts.some(p => p.style.display === 'block')), 200);
   hold('NADE', 'KeyG', 270, 24);
   const swap = btn('SWAP', 20, 212, 'sm'); swap.addEventListener('pointerdown', e => { e.preventDefault(); actions.cycleWeapon(); });
   press('BINO', 'KeyB', 76, 212, 'sm');

@@ -45,14 +45,15 @@ export class Pickups {
       }
     }
     // crates: nearest one in front of the camera within 3 m
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion); let target: typeof this.crates[number] | null = null, best = 0.8;
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion); let target: typeof this.crates[number] | null = null, best = 0.55;
     for (const c of this.crates) {
       if (c.open) { c.t = Math.min(1, c.t + dt * 2.5); c.lid.rotation.x = -c.t * 1.9; continue; }
-      const v = c.pos.clone().sub(this.camera.position), d = v.length(); if (d > 3) continue;
+      const v = c.pos.clone().sub(this.camera.position), d = v.length(); if (d > 3.4) continue;
+      if (input.touch && Math.hypot(c.pos.x - playerPos.x, c.pos.z - playerPos.z) < 1.9) { this.open(c); continue; } // phones: walk into a crate to open it
       const dot = v.divideScalar(d).dot(fwd); if (dot > best) { best = dot; target = c; }
     }
     this.prompt.style.display = target ? 'block' : 'none';
-    if (target) { this.prompt.textContent = `Click or F: open crate (${target.loot.label})`;
+    if (target) { this.prompt.textContent = input.touch ? `Tap USE or walk into it: open crate (${target.loot.label})` : `Click or F: open crate (${target.loot.label})`;
       if (input.hit('KeyF') || input.mouseHit(0)) { input.btnPressed.delete(0); this.open(target); } }
   }
   private open(c: typeof this.crates[number]) {
