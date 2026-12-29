@@ -119,68 +119,124 @@ export function tex(name: TexName): THREE.Texture {
   };
   const P: Record<TexName, [Painter, number, number, [number, number], boolean?]> = {
     concrete: [(g, n, s, b) => {
-      noisePaint([148, 146, 140], 68, 0.9)(g, n, s, b);
-      g.fillStyle = '#0000003a'; g.fillRect(0, 0, s, 3); g.fillRect(0, 0, 3, s); g.fillRect(0, s >> 1, s, 2);
-      b.fillStyle = '#101010'; b.fillRect(0, 0, s, 3); b.fillRect(0, 0, 3, s); b.fillRect(0, s >> 1, s, 2);
-      g.strokeStyle = '#22222055'; g.lineWidth = 1.4;
-      for (let i = 0; i < 7; i++) { g.beginPath(); let x = rnd() * s, y = rnd() * s; g.moveTo(x, y); for (let k = 0; k < 8; k++) { x += (rnd() - 0.5) * 48; y += (rnd() - 0.2) * 38; g.lineTo(x, y); } g.stroke(); }
-    }, 3, 2.2, [0.58, 0.95], true],
-    gravel: [(g, n, s, b) => {
-      noisePaint([112, 106, 98], 90, 1.4)(g, n, s, b);
-      for (let i = 0; i < 2000; i++) { const x = rnd() * s, y = rnd() * s, d = 2 + rnd() * 3.5, v = (80 + rnd() * 100) | 0; g.fillStyle = `rgb(${v},${v - 4},${v - 10})`; g.fillRect(x, y, d, d * 0.85); b.fillStyle = `rgb(${Math.min(255, v + 42)},${Math.min(255, v + 42)},${Math.min(255, v + 42)})`; b.fillRect(x, y, d, d * 0.85); }
-    }, 4, 2.8, [0.78, 0.98]],
-    asphalt: [(g, n, s, b) => {
-      noisePaint([48, 49, 52], 36, 0.65)(g, n, s, b);
-      for (let i = 0; i < 1400; i++) { const v = (68 + rnd() * 72) | 0; g.fillStyle = `rgba(${v},${v},${v},0.45)`; g.fillRect(rnd() * s, rnd() * s, 2, 2); }
-      g.strokeStyle = 'rgba(20,20,22,0.45)'; g.lineWidth = 1.2;
-      for (let i = 0; i < 4; i++) { g.beginPath(); let x = rnd() * s, y = rnd() * s; g.moveTo(x, y); for (let k = 0; k < 6; k++) { x += (rnd() - 0.5) * 60; y += (rnd() - 0.5) * 60; g.lineTo(x, y); } g.stroke(); }
-    }, 4, 1.6, [0.42, 0.88], true],
-    metal: [(g, n, s, b) => {
-      noisePaint([130, 134, 138], 38, 0.35)(g, n, s, b);
-      const step = 24;
-      for (let p = 0; p < s; p += step) {
-        const gr = g.createLinearGradient(p, 0, p + step, 0);
-        gr.addColorStop(0, 'rgba(255,255,255,.16)'); gr.addColorStop(0.45, 'rgba(255,255,255,.02)'); gr.addColorStop(0.55, 'rgba(0,0,0,.18)'); gr.addColorStop(1, 'rgba(0,0,0,.04)');
-        g.fillStyle = gr; g.fillRect(p, 0, step, s);
-        const bg = b.createLinearGradient(p, 0, p + step, 0);
-        bg.addColorStop(0, '#dcdcdc'); bg.addColorStop(0.5, '#909090'); bg.addColorStop(0.55, '#343434'); bg.addColorStop(1, '#a0a0a0');
-        b.fillStyle = bg; b.fillRect(p, 0, step, s);
+      noisePaint([136, 134, 128], 62, 0.95)(g, n, s, b);
+      // Fine mineral grit speckle for crisp close-up sharpness
+      for (let i = 0; i < 2400; i++) {
+        const x = rnd() * s, y = rnd() * s, v = (92 + rnd() * 76) | 0;
+        g.fillStyle = `rgba(${v},${v},${v - 2},0.35)`; g.fillRect(x, y, 1.5, 1.5);
       }
-    }, 2, 2.1, [0.28, 0.62]],
+      // Architectural precast panel joints + tie-rod bolt recesses + rain streaks
+      g.fillStyle = 'rgba(18,18,16,0.45)'; g.fillRect(0, 0, s, 3); g.fillRect(0, 0, 3, s); g.fillRect(0, s >> 1, s, 2); g.fillRect(s >> 1, 0, 2, s);
+      b.fillStyle = '#080808'; b.fillRect(0, 0, s, 3); b.fillRect(0, 0, 3, s); b.fillRect(0, s >> 1, s, 2); b.fillRect(s >> 1, 0, 2, s);
+      for (const tx of [s * 0.25, s * 0.75]) for (const ty of [s * 0.25, s * 0.75]) {
+        g.fillStyle = 'rgba(22,22,20,0.65)'; g.beginPath(); g.arc(tx, ty, 3.5, 0, 6.3); g.fill();
+        b.fillStyle = '#000'; b.beginPath(); b.arc(tx, ty, 4, 0, 6.3); b.fill();
+        const sg = g.createLinearGradient(0, ty, 0, ty + 44);
+        sg.addColorStop(0, 'rgba(32,30,26,0.22)'); sg.addColorStop(1, 'rgba(32,30,26,0)');
+        g.fillStyle = sg; g.fillRect(tx - 3, ty, 6, 44);
+      }
+      g.strokeStyle = 'rgba(26,24,22,0.48)'; g.lineWidth = 1.2;
+      for (let i = 0; i < 6; i++) { g.beginPath(); let x = rnd() * s, y = rnd() * s; g.moveTo(x, y); for (let k = 0; k < 8; k++) { x += (rnd() - 0.5) * 44; y += (rnd() - 0.2) * 34; g.lineTo(x, y); } g.stroke(); }
+    }, 3, 2.5, [0.74, 0.96], false],
+    gravel: [(g, n, s, b) => {
+      noisePaint([106, 100, 92], 84, 1.4)(g, n, s, b);
+      for (let i = 0; i < 3200; i++) {
+        const x = rnd() * s, y = rnd() * s, d = 1.6 + rnd() * 3.2, v = (72 + rnd() * 102) | 0;
+        g.fillStyle = `rgb(${v},${v - 4},${v - 10})`; g.fillRect(x, y, d, d * 0.85);
+        b.fillStyle = `rgb(${Math.min(255, v + 48)},${Math.min(255, v + 48)},${Math.min(255, v + 48)})`; b.fillRect(x, y, d, d * 0.85);
+      }
+    }, 3.5, 3.0, [0.82, 0.99]],
+    asphalt: [(g, n, s, b) => {
+      noisePaint([44, 45, 48], 32, 0.72)(g, n, s, b);
+      for (let i = 0; i < 2800; i++) { const v = (58 + rnd() * 82) | 0; g.fillStyle = `rgba(${v},${v},${v},0.48)`; g.fillRect(rnd() * s, rnd() * s, 1.6, 1.6); }
+      g.strokeStyle = 'rgba(16,16,18,0.55)'; g.lineWidth = 1.3;
+      for (let i = 0; i < 5; i++) { g.beginPath(); let x = rnd() * s, y = rnd() * s; g.moveTo(x, y); for (let k = 0; k < 6; k++) { x += (rnd() - 0.5) * 56; y += (rnd() - 0.5) * 56; g.lineTo(x, y); } g.stroke(); }
+    }, 3.5, 1.85, [0.58, 0.92], true],
+    metal: [(g, n, s, b) => {
+      // Crisp industrial corrugated steel with sharp trapezoidal ribs, horizontal weld seams, rivets & weathered grime
+      noisePaint([122, 126, 130], 34, 0.42)(g, n, s, b);
+      const step = 16;
+      for (let p = 0; p < s; p += step) {
+        g.fillStyle = 'rgba(255,255,255,0.12)'; g.fillRect(p, 0, 2, s);
+        g.fillStyle = 'rgba(255,255,255,0.04)'; g.fillRect(p + 2, 0, 5, s);
+        g.fillStyle = 'rgba(0,0,0,0.24)'; g.fillRect(p + 7, 0, 2, s);
+        g.fillStyle = 'rgba(0,0,0,0.14)'; g.fillRect(p + 9, 0, 5, s);
+        g.fillStyle = 'rgba(255,255,255,0.06)'; g.fillRect(p + 14, 0, 2, s);
+
+        b.fillStyle = '#e8e8e8'; b.fillRect(p, 0, 7, s);
+        b.fillStyle = '#828282'; b.fillRect(p + 7, 0, 2, s);
+        b.fillStyle = '#242424'; b.fillRect(p + 9, 0, 5, s);
+        b.fillStyle = '#909090'; b.fillRect(p + 14, 0, 2, s);
+      }
+      // Horizontal panel seam + bolt rivets + subtle rust/grime streaks
+      for (const sy of [0, s >> 1]) {
+        g.fillStyle = 'rgba(14,16,18,0.45)'; g.fillRect(0, sy, s, 3);
+        b.fillStyle = '#080808'; b.fillRect(0, sy, s, 3);
+        for (let rx = 8; rx < s; rx += 32) {
+          g.fillStyle = 'rgba(20,22,24,0.55)'; g.fillRect(rx, sy + 6, 3, 3);
+          b.fillStyle = '#ffffff'; b.fillRect(rx, sy + 6, 3, 3);
+        }
+      }
+      for (let i = 0; i < 65; i++) {
+        const x = rnd() * s, y = rnd() * s, h = 16 + rnd() * 54;
+        const sg = g.createLinearGradient(0, y, 0, y + h);
+        sg.addColorStop(0, 'rgba(38,24,14,0.22)'); sg.addColorStop(1, 'rgba(38,24,14,0)');
+        g.fillStyle = sg; g.fillRect(x, y, 2 + rnd() * 5, h);
+      }
+    }, 2, 2.8, [0.58, 0.88]],
     rust: [(g, n, s, b) => {
-      noisePaint([120, 68, 38], 82, 1.05)(g, n, s, b);
-      for (let i = 0; i < 240; i++) { g.fillStyle = `rgba(${(58 + rnd() * 62) | 0},${(24 + rnd() * 26) | 0},10,0.26)`; g.beginPath(); g.arc(rnd() * s, rnd() * s, 3 + rnd() * 18, 0, 6.3); g.fill(); }
-    }, 2, 2.6, [0.46, 0.94]],
+      noisePaint([112, 62, 34], 84, 1.15)(g, n, s, b);
+      for (let i = 0; i < 320; i++) {
+        const x = rnd() * s, y = rnd() * s, r = 2 + rnd() * 14;
+        g.fillStyle = `rgba(${(48 + rnd() * 64) | 0},${(20 + rnd() * 24) | 0},10,0.32)`;
+        g.beginPath(); g.arc(x, y, r, 0, 6.3); g.fill();
+        b.fillStyle = 'rgba(30,30,30,0.35)'; b.beginPath(); b.arc(x, y, r * 0.7, 0, 6.3); b.fill();
+      }
+    }, 2, 2.9, [0.62, 0.96]],
     brick: [(g, n, s, b) => {
-      noisePaint([142, 78, 62], 58)(g, n, s, b);
+      noisePaint([132, 70, 56], 54)(g, n, s, b);
       const bh = 32, bw = 64;
       for (let y = 0; y < s; y += bh) {
         const off = (y / bh) % 2 ? bw / 2 : 0;
         for (let x = -bw; x < s + bw; x += bw) {
-          const v = (rnd() - 0.5) * 42;
-          g.fillStyle = `rgba(${v > 0 ? 255 : 0},${v > 0 ? 200 : 0},${v > 0 ? 180 : 0},${Math.abs(v) / 200})`;
-          g.fillRect(x + off, y, bw, bh); g.strokeStyle = '#c6c0b2'; g.lineWidth = 3; g.strokeRect(x + off, y, bw, bh);
-          b.strokeStyle = '#080808'; b.lineWidth = 4; b.strokeRect(x + off, y, bw, bh);
+          const v = (rnd() - 0.5) * 48;
+          g.fillStyle = `rgba(${v > 0 ? 220 : 0},${v > 0 ? 150 : 0},${v > 0 ? 120 : 0},${Math.abs(v) / 185})`;
+          g.fillRect(x + off + 2, y + 2, bw - 4, bh - 4);
+          // Crisp recessed weathered gray mortar (never cartoony bright white)
+          g.strokeStyle = '#6f6a60'; g.lineWidth = 3.2; g.strokeRect(x + off, y, bw, bh);
+          b.strokeStyle = '#040404'; b.lineWidth = 4.5; b.strokeRect(x + off, y, bw, bh);
         }
       }
-    }, 2.5, 2.0, [0.84, 0.99]],
+      for (let i = 0; i < 1600; i++) { g.fillStyle = 'rgba(20,14,10,0.18)'; g.fillRect(rnd() * s, rnd() * s, 2, 1.5); }
+    }, 2.4, 2.5, [0.85, 0.99]],
     wood: [(g, n, s, b) => {
-      noisePaint([128, 92, 56], 50)(g, n, s, b);
+      noisePaint([122, 86, 52], 46)(g, n, s, b);
       for (let y = 0; y < s; y += 64) {
-        g.fillStyle = '#00000048'; g.fillRect(0, y, s, 3); b.fillStyle = '#000'; b.fillRect(0, y, s, 4);
-        for (let i = 0; i < 36; i++) { g.fillStyle = `rgba(58,34,14,${0.1 + rnd() * 0.15})`; g.fillRect(0, y + rnd() * 62, s, 1); }
+        g.fillStyle = 'rgba(18,10,4,0.62)'; g.fillRect(0, y, s, 3); b.fillStyle = '#000'; b.fillRect(0, y, s, 4);
+        g.fillStyle = 'rgba(255,220,180,0.08)'; g.fillRect(0, y + 3, s, 2);
+        for (let i = 0; i < 56; i++) {
+          g.fillStyle = `rgba(48,26,10,${0.12 + rnd() * 0.22})`; g.fillRect(0, y + 4 + rnd() * 58, s, 1.2);
+          b.fillStyle = `rgba(80,80,80,0.28)`; b.fillRect(0, y + 4 + rnd() * 58, s, 1);
+        }
+        // Plank end joint + nail heads
+        const jx = ((y * 3 + 110) % (s - 64)) + 32;
+        g.fillStyle = 'rgba(16,8,4,0.55)'; g.fillRect(jx, y, 2, 64);
+        b.fillStyle = '#000'; b.fillRect(jx, y, 3, 64);
+        for (const ny of [y + 14, y + 50]) {
+          g.fillStyle = 'rgba(24,22,20,0.7)'; g.fillRect(jx - 8, ny, 3, 3); g.fillRect(jx + 6, ny, 3, 3);
+        }
       }
-    }, 2, 2.2, [0.58, 0.92]],
-    dirt: [(g, n, s, b) => noisePaint([96, 78, 56], 80, 1)(g, n, s, b), 6, 2.3, [0.85, 1.0]],
+    }, 2, 2.5, [0.68, 0.95]],
+    dirt: [(g, n, s, b) => noisePaint([90, 72, 52], 78, 1.1)(g, n, s, b), 6, 2.4, [0.86, 1.0]],
     plaster: [(g, n, s, b) => {
-      noisePaint([186, 178, 160], 36, 0.5)(g, n, s, b);
-      for (let i = 0; i < 40; i++) { g.fillStyle = `rgba(80,70,55,${rnd() * 0.15})`; g.fillRect(rnd() * s, rnd() * s, 20 + rnd() * 60, 2 + rnd() * 8); }
-    }, 3, 1.5, [0.72, 0.96]],
+      noisePaint([174, 166, 150], 34, 0.55)(g, n, s, b);
+      for (let i = 0; i < 55; i++) { g.fillStyle = `rgba(68,58,46,${rnd() * 0.16})`; g.fillRect(rnd() * s, rnd() * s, 18 + rnd() * 58, 2 + rnd() * 7); }
+    }, 3, 1.65, [0.78, 0.97]],
     grass: [(g, n, s, b) => {
-      noisePaint([68, 84, 45], 70, 1.2)(g, n, s, b);
-      for (let i = 0; i < 3200; i++) { const v = (rnd() * 50) | 0; g.fillStyle = `rgba(${50 + v},${80 + v},30,0.5)`; g.fillRect(rnd() * s, rnd() * s, 1, 3 + rnd() * 3); }
-    }, 8, 2.0, [0.82, 1.0]],
-    roof: [(g, n, s, b) => { noisePaint([90, 94, 98], 30, 0.45)(g, n, s, b); lines(g, b, s, 32, true, 3, '#0005', '#000'); }, 3, 1.9, [0.42, 0.78]],
+      noisePaint([64, 78, 42], 68, 1.2)(g, n, s, b);
+      for (let i = 0; i < 3600; i++) { const v = (rnd() * 48) | 0; g.fillStyle = `rgba(${46 + v},${74 + v},28,0.52)`; g.fillRect(rnd() * s, rnd() * s, 1.2, 3 + rnd() * 3.5); }
+    }, 7, 2.1, [0.84, 1.0]],
+    roof: [(g, n, s, b) => { noisePaint([84, 88, 92], 32, 0.5)(g, n, s, b); lines(g, b, s, 24, true, 3, 'rgba(0,0,0,0.42)', '#000'); }, 2.6, 2.3, [0.58, 0.86]],
   };
   const [paint, meters, nStr, rRange, puddle] = P[name];
   const t = make(S, paint, meters, nStr, rRange, puddle);
@@ -224,14 +280,14 @@ export function gunNormalMap(): THREE.Texture {
 
 const matCache = new Map<string, THREE.MeshStandardMaterial>();
 const ENV_MUL: Record<TexName, number> = {
-  metal: 1.35, rust: 1.0, roof: 1.1, asphalt: 1.25, concrete: 0.95, brick: 0.72, wood: 0.65, plaster: 0.68, gravel: 0.6, dirt: 0.48, grass: 0.45,
+  metal: 0.72, rust: 0.58, roof: 0.68, asphalt: 0.82, concrete: 0.62, brick: 0.52, wood: 0.52, plaster: 0.54, gravel: 0.48, dirt: 0.42, grass: 0.4,
 };
 /** Full PBR material (albedo + tangent-space normalMap + roughnessMap) cached per key to keep draw calls minimal. */
 export function material(name: TexName, color = 0xffffff, roughness = 0.9, metalness = 0.02, emissive = 0) {
   const key = `${name}|${color}|${roughness}|${metalness}|${emissive}`; let m = matCache.get(key);
   if (!m) {
     const t = tex(name);
-    const nScale = name === 'metal' || name === 'gravel' ? 0.92 : name === 'brick' ? 0.62 : 0.78;
+    const nScale = name === 'metal' || name === 'gravel' ? 1.05 : name === 'brick' || name === 'concrete' || name === 'wood' ? 0.88 : 0.78;
     m = new THREE.MeshStandardMaterial({
       map: t,
       normalMap: t.userData.normal,
@@ -240,7 +296,7 @@ export function material(name: TexName, color = 0xffffff, roughness = 0.9, metal
       color,
       roughness: Math.max(0.45, roughness),
       metalness,
-      envMapIntensity: ENV_MUL[name] ?? 0.8,
+      envMapIntensity: ENV_MUL[name] ?? 0.62,
     });
     if (emissive) { m.emissive = new THREE.Color(emissive); m.emissiveIntensity = 1.6; }
     matCache.set(key, m);
@@ -256,7 +312,7 @@ export function materialBatched(name: TexName, roughness = 0.9, metalness = 0.02
   let m = matCache.get(key);
   if (!m) {
     const t = tex(name);
-    const nScale = name === 'metal' || name === 'gravel' ? 0.92 : name === 'brick' ? 0.62 : 0.78;
+    const nScale = name === 'metal' || name === 'gravel' ? 1.05 : name === 'brick' || name === 'concrete' || name === 'wood' ? 0.88 : 0.78;
     m = new THREE.MeshStandardMaterial({
       map: t,
       normalMap: t.userData.normal,

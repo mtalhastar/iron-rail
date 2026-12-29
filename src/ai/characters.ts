@@ -4,6 +4,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { buildGuardRifle } from '../weapons/gunModels';
+import type { WeaponId } from '../weapons/defs';
 import { gunNormalMap } from '../world/textures';
 
 const OFFICER_PACK_GEO: THREE.BufferGeometry = (() => {
@@ -26,7 +27,7 @@ const OFFICER_PACK_GEO: THREE.BufferGeometry = (() => {
 })();
 const OFFICER_PACK_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.35 });
 
-export const assets: { soldier?: GLTF } = {};
+export const assets: { soldier?: GLTF; weapons: Partial<Record<WeaponId, THREE.Group>> } = { weapons: {} };
 
 /** Drop constant scale / non-moving bone translation tracks so AnimationMixer evaluates ~3x fewer bindings per guard. */
 function pruneClip(clip: THREE.AnimationClip) {
@@ -53,9 +54,18 @@ export async function loadAssets() {
       return await l.loadAsync(url);
     } catch { return undefined; }
   };
-  const [guard, soldier] = await Promise.all([tryLoad('/models/guard.glb', true), tryLoad('/models/soldier.glb')]);
+  const WEAPON_IDS: WeaponId[] = ['knife', 'pistol', 'deagle', 'smg', 'rifle', 'shotgun', 'sniper'];
+  const [guard, soldier, ...wGlbs] = await Promise.all([
+    tryLoad('/models/guard.glb', true),
+    tryLoad('/models/soldier.glb'),
+    ...WEAPON_IDS.map(id => tryLoad(`/models/weapons/${id}.glb`)),
+  ]);
   assets.soldier = guard ?? soldier;
   if (assets.soldier) assets.soldier.animations = assets.soldier.animations.filter(c => /^(idle|walk|run)$/i.test(c.name)).map(pruneClip);
+  WEAPON_IDS.forEach((id, idx) => {
+    const gltf = wGlbs[idx];
+    if (gltf?.scene) assets.weapons[id] = gltf.scene;
+  });
 }
 
 export function makeWorldRifle() { return buildGuardRifle(); }
@@ -159,40 +169,78 @@ export class Rig {
     this.cur = name;
   }
 
-  /** Articulated multi-joint ragdoll-style collapse (replaces stiff -90 deg Roblox plank rotation!). */
   private deathFrozen = false;
+  private startHipsWorldY = 0.95;
+  private headTmp = new THREE.Vector3();
+
+  resetPose() {
+    this.deathFrozen = false;
+    this.group.position.y = 0;
+    this.group.rotation.set(0, 0, 0);
+    if (this.gun) this.gun.visible = true;
+    this.play('idle', 1);
+  }
+
+  /**
+   * Articulated multi-joint collapse lying 100% FLAT on the ground (zero floating, zero upside-down legs!).
+   * Rotates `this.group` cleanly into a supine/prone horizontal rest while articulating spine, head, knees,
+   * and arms naturally, then solves world-space floor height so hips, head, and legs all rest flush on the floor.
+   */
   applyDeathCollapse(k: number, side: number, headshot: boolean) {
+    const floorY = this.group.parent ? this.group.parent.position.y : 0;
     if (!this.deathFrozen) {
       this.deathFrozen = true;
       this.mixer.stopAllAction();
-      if (this.hips) this.hipsBaseY = this.hips.position.y;
+      this.group.position.y = 0;
+      this.group.rotation.set(0, 0, 0);
+      this.group.updateMatrixWorld(true);
+      if (this.hips) {
+        this.hips.getWorldPosition(WS_TMP);
+        this.startHipsWorldY = Math.max(floorY + 0.5, WS_TMP.y);
+      } else {
+        this.startHipsWorldY = floorY + 0.95;
+      }
       if (this.gun) this.gun.visible = false; // weapon drops onto the ground as a pickup
     }
-    // Phase 1 (0..0.45): knees buckle & head/spine snap; Phase 2 (0.45..1.0): torso & limbs settle onto ground
-    const kneeK = Math.min(1, k * 2.1);
-    const groundK = Math.pow(k, 1.45);
-    if (this.hips) {
-      this.hips.position.y = THREE.MathUtils.lerp(this.hipsBaseY, this.hipsBaseY * 0.14, groundK);
-      this.hips.rotation.x = THREE.MathUtils.lerp(0, headshot ? -1.42 : 1.38, groundK);
-      this.hips.rotation.z = side * 0.42 * groundK;
-      this.hips.rotation.y = side * 0.28 * kneeK;
-    }
+    const kneeK = Math.min(1, k * 2.0);
+    const groundK = Math.pow(k, 1.3);
+
+    // Pitch full character cleanly onto back (headshot) or forward-side onto ground (silent takedown / body shot)
+    this.group.rotation.order = 'YXZ';
+    this.group.rotation.x = THREE.MathUtils.lerp(0, headshot ? -1.48 : 1.48, groundK);
+    this.group.rotation.z = side * 0.22 * groundK;
+
+    // Articulated limb relaxation so it looks like a natural ragdoll slump, never a rigid board
     if (this.spine) {
-      this.spine.rotation.x = headshot ? -0.32 * kneeK : 0.44 * kneeK * (1 - groundK * 0.5);
-      this.spine.rotation.z = side * 0.24 * groundK;
+      this.spine.rotation.x = headshot ? -0.18 * kneeK : 0.22 * kneeK * (1 - groundK * 0.55);
+      this.spine.rotation.z = side * 0.16 * groundK;
     }
     if (this.head) {
-      this.head.rotation.x = headshot ? -0.65 * kneeK : 0.35 * groundK;
-      this.head.rotation.y = side * 0.5 * groundK;
+      this.head.rotation.x = headshot ? -0.32 * kneeK : 0.18 * groundK;
+      this.head.rotation.y = side * 0.45 * groundK;
     }
-    if (this.leftUpLeg) this.leftUpLeg.rotation.x = -0.85 * kneeK * (1 - groundK * 0.55);
-    if (this.rightUpLeg) this.rightUpLeg.rotation.x = -0.65 * kneeK * (1 - groundK * 0.6);
-    if (this.leftLeg) this.leftLeg.rotation.x = 1.35 * kneeK * (1 - groundK * 0.45);
-    if (this.rightLeg) this.rightLeg.rotation.x = 1.1 * kneeK * (1 - groundK * 0.5);
-    if (this.leftArm) { this.leftArm.rotation.z = 0.85 * groundK; this.leftArm.rotation.x = -0.55 * groundK; }
-    if (this.rightArm) { this.rightArm.rotation.z = -0.78 * groundK; this.rightArm.rotation.x = -0.42 * groundK; }
-    if (this.leftFore) this.leftFore.rotation.y = -0.5 * groundK;
-    if (this.rightFore) this.rightFore.rotation.y = 0.45 * groundK;
+    if (this.leftUpLeg) this.leftUpLeg.rotation.x = -0.36 * kneeK * (1 - groundK * 0.55);
+    if (this.rightUpLeg) this.rightUpLeg.rotation.x = -0.18 * kneeK * (1 - groundK * 0.5);
+    if (this.leftLeg) this.leftLeg.rotation.x = 0.58 * kneeK * (1 - groundK * 0.45);
+    if (this.rightLeg) this.rightLeg.rotation.x = 0.34 * kneeK * (1 - groundK * 0.45);
+    if (this.leftArm) { this.leftArm.rotation.z = 0.68 * groundK; this.leftArm.rotation.x = -0.35 * groundK; }
+    if (this.rightArm) { this.rightArm.rotation.z = -0.64 * groundK; this.rightArm.rotation.x = -0.28 * groundK; }
+    if (this.leftFore) this.leftFore.rotation.y = -0.38 * groundK;
+    if (this.rightFore) this.rightFore.rotation.y = 0.36 * groundK;
+
+    // Exact world-space floor grounding: hips & head both settle right onto the floor (`floorY + 0.13..0.18m`)
+    if (this.hips) {
+      this.group.updateMatrixWorld(true);
+      this.hips.getWorldPosition(WS_TMP);
+      const targetY = THREE.MathUtils.lerp(this.startHipsWorldY, floorY + 0.15, groundK);
+      this.group.position.y += targetY - WS_TMP.y;
+      if (this.head) {
+        this.group.updateMatrixWorld(true);
+        this.head.getWorldPosition(this.headTmp);
+        const minHeadY = floorY + 0.12;
+        if (this.headTmp.y < minHeadY) this.group.position.y += minHeadY - this.headTmp.y;
+      }
+    }
   }
 
   private restQ?: THREE.Quaternion; private tmpA = new THREE.Quaternion(); private tmpB = new THREE.Quaternion();

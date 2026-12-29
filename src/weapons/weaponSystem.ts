@@ -10,6 +10,7 @@ import { Fx } from './fx';
 import type { Hittable } from './targets';
 import { stepGrenade, THROW_SPEED } from './grenade';
 import {
+  attachGlbWeaponToRig,
   buildAssaultRifleRig,
   buildDeagleRig,
   buildKnife,
@@ -20,6 +21,7 @@ import {
   buildSniperRig,
   type ArticulatedWeaponRig,
 } from './gunModels';
+import { assets } from '../ai/characters';
 import { setHTML, setStyle, setText } from '../ui/hud';
 
 interface Ammo { mag: number; reserve: number; chambered: boolean; }
@@ -81,7 +83,8 @@ export class WeaponSystem {
   private view = new THREE.Group();
   private rigs: Record<WeaponId, ArticulatedWeaponRig>;
   private quickKnife: THREE.Group; private slashT = 0;
-  private flashMesh: THREE.Mesh;
+  private flashGroup: THREE.Group;
+  private flashMat: THREE.MeshBasicMaterial;
   private preview: THREE.Line; private previewArr = new Float32Array(61 * 3);
   private blast: THREE.Mesh[] = [];
   private dummies = new Map<number, Hittable>();
@@ -136,17 +139,47 @@ export class WeaponSystem {
       shotgun: buildShotgunRig(),
       sniper: buildSniperRig(),
     };
-    for (const r of Object.values(this.rigs)) {
+    for (const [id, r] of Object.entries(this.rigs)) {
+      const glb = assets.weapons[id as WeaponId];
+      if (glb) attachGlbWeaponToRig(r, id, glb);
       r.holder.position.copy(this.hipV);
       this.view.add(r.holder);
     }
     this.quickKnife = buildKnife(); this.quickKnife.visible = false; this.quickKnife.scale.setScalar(1.25); this.view.add(this.quickKnife);
 
-    this.flashMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.18, 0.18),
-      new THREE.MeshBasicMaterial({ color: 0xffd488, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
-    );
-    this.flashMesh.visible = false; this.view.add(this.flashMesh);
+    // Procedural 3D volumetric radial starburst muzzle flash (replaces flat orange square!)
+    const fc = document.createElement('canvas'); fc.width = fc.height = 128;
+    const fg = fc.getContext('2d')!;
+    const gr = fg.createRadialGradient(64, 64, 2, 64, 64, 62);
+    gr.addColorStop(0, 'rgba(255,255,245,1)');
+    gr.addColorStop(0.22, 'rgba(255,220,130,0.95)');
+    gr.addColorStop(0.55, 'rgba(255,130,38,0.42)');
+    gr.addColorStop(1, 'rgba(255,80,10,0)');
+    fg.fillStyle = gr; fg.fillRect(0, 0, 128, 128);
+    // Crisp radial gas spikes for authentic firearm muzzle blast silhouette
+    fg.save(); fg.translate(64, 64);
+    for (let i = 0; i < 8; i++) {
+      fg.rotate(Math.PI / 4);
+      const len = i % 2 === 0 ? 60 : 42;
+      const sg = fg.createLinearGradient(0, 0, len, 0);
+      sg.addColorStop(0, 'rgba(255,250,220,0.95)');
+      sg.addColorStop(0.5, 'rgba(255,165,60,0.55)');
+      sg.addColorStop(1, 'rgba(255,90,20,0)');
+      fg.fillStyle = sg;
+      fg.beginPath(); fg.moveTo(0, -6); fg.lineTo(len, 0); fg.lineTo(0, 6); fg.closePath(); fg.fill();
+    }
+    fg.restore();
+    const fTex = new THREE.CanvasTexture(fc);
+    this.flashMat = new THREE.MeshBasicMaterial({ map: fTex, color: 0xffe4a8, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    this.flashGroup = new THREE.Group();
+    const frontStar = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.34), this.flashMat);
+    const sideA = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.18), this.flashMat);
+    sideA.rotation.y = Math.PI / 2; sideA.position.z = -0.14;
+    const sideB = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.18), this.flashMat);
+    sideB.rotation.y = Math.PI / 2; sideB.rotation.x = Math.PI / 2; sideB.position.z = -0.14;
+    this.flashGroup.add(frontStar, sideA, sideB);
+    this.flashGroup.visible = false;
+    this.view.add(this.flashGroup);
 
     const prevGeo = new THREE.BufferGeometry(); prevGeo.setAttribute('position', new THREE.BufferAttribute(this.previewArr, 3));
     this.preview = new THREE.Line(prevGeo, new THREE.LineBasicMaterial({ color: 0xffe080, transparent: true, opacity: 0.85 }));
@@ -202,7 +235,7 @@ export class WeaponSystem {
   get isScopedAiming() { return !!this.w.scoped && this.ads > 0.76 && !this.binoculars && this.reloading <= 0 && !this.shellReload; }
 
   private resetRigPose(r: ArticulatedWeaponRig, emptySlideLock = false) {
-    if (r.mag) { r.mag.visible = true; r.mag.position.copy(r.magRest); r.mag.rotation.set(0, 0, 0); }
+    if (r.mag) { r.mag.visible = !r.isGlb; r.mag.position.copy(r.magRest); r.mag.rotation.set(0, 0, 0); }
     if (r.bolt) { r.bolt.position.copy(r.boltRest); if (emptySlideLock) r.bolt.position.z += r.boltTravel * 0.88; }
     if (r.pump) r.pump.position.copy(r.pumpRest);
     if (r.shell) r.shell.visible = false;
@@ -216,6 +249,7 @@ export class WeaponSystem {
     this.cur = i;
     this.slotsDirty = true;
     this.reloading = 0; this.reloadStage = 0; this.shellReload = false; this.pumpT = 0; this.boltSnapT = 0;
+    this.kickVelZ = 0; this.kickPitch = 0; this.kickVelP = 0; this.kickRoll = 0;
     this.switchT = instant ? 0 : 0.3;
     for (const [id, r] of Object.entries(this.rigs)) {
       const active = id === this.w.id;
@@ -223,6 +257,9 @@ export class WeaponSystem {
       if (active) {
         const a = this.ammo[id];
         this.resetRigPose(r, (id === 'pistol' || id === 'deagle') && a.mag === 0 && !a.chambered);
+        // Lock 3D volumetric starburst muzzle flash directly onto the active weapon's barrel tip!
+        r.holder.add(this.flashGroup);
+        this.flashGroup.position.set(0, r.muzzleY, r.muzzleZ - 0.02);
       }
     }
   }
@@ -511,18 +548,44 @@ export class WeaponSystem {
       if (bestHit === 'kill') audio.kill();
     } else if (surfaceImpact) audio.impact();
 
-    const k = w.recoil * (this.ads > 0.5 ? 0.65 : 1) * (this.player.stance === 'stand' ? 1 : 0.76);
-    const yawK = (Math.random() - 0.5) * k * 0.52;
+    const k = w.recoil * (this.ads > 0.5 ? 0.62 : 1) * (this.player.stance === 'stand' ? 1 : 0.74);
+    const yawK = (Math.random() - 0.5) * k * 0.48;
     this.player.pitch = Math.min(1.5, this.player.pitch + k);
     this.player.yaw += yawK;
-    this.recPitch += k * 0.72; this.recYaw += yawK * 0.65;
-    this.kick = Math.min(0.065, this.kick + k);
-    this.flashT = suppressed ? 0.02 : 0.048;
-    this.viewKick = w.id === 'shotgun' || w.id === 'sniper' ? 0.078 : w.id === 'deagle' ? 0.065 : 0.044;
-    if (w.id === 'shotgun' || w.id === 'sniper' || w.id === 'deagle') this.onShake?.(w.id === 'deagle' ? 0.12 : 0.18);
-    this.onFlash?.(this.muzWorld, 0xffaa55, suppressed ? 1.1 : 8.0, suppressed ? 5.5 : 15, 0.05);
+    this.recPitch += k * 0.76; this.recYaw += yawK * 0.68;
+    this.kick = Math.min(0.068, this.kick + k);
+    this.flashT = suppressed ? 0.022 : 0.052;
+    this.flashMat.color.setHex(suppressed ? 0xcce4ff : 0xffdf96);
+    const fScale = suppressed ? 0.42 : w.id === 'sniper' || w.id === 'shotgun' ? 1.42 : w.id === 'deagle' ? 1.25 : 0.96;
+    this.flashGroup.scale.setScalar(fScale * (0.88 + Math.random() * 0.28));
+
+    // Snappy damped-spring weapon recoil velocity (distinct feel per weapon caliber!)
+    const zImp = w.id === 'shotgun' ? 0.78 : w.id === 'sniper' ? 0.74 : w.id === 'deagle' ? 0.62 : w.id === 'rifle' ? 0.46 : 0.34;
+    const pImp = w.id === 'deagle' ? 2.4 : w.id === 'shotgun' ? 2.1 : w.id === 'sniper' ? 1.9 : w.id === 'rifle' ? 1.25 : 0.9;
+    this.kickVelZ += zImp;
+    this.kickVelP += pImp;
+    this.kickRoll += (Math.random() - 0.5) * (w.id === 'rifle' || w.id === 'smg' ? 0.09 : 0.14);
+
+    // Crisp tactile camera & FOV punch via GameFeel (no oversized polygonal smoke sphere blocking viewmodel!)
+    if (w.id === 'shotgun' || w.id === 'sniper') {
+      this.onShake?.(0.18);
+      feel.punchFov(w.id === 'shotgun' ? 2.4 : 1.9);
+    } else if (w.id === 'deagle') {
+      this.onShake?.(0.13);
+      feel.punchFov(1.5);
+    } else if (w.id === 'rifle') {
+      this.onShake?.(0.055);
+      feel.punchFov(0.65);
+    } else {
+      this.onShake?.(0.025);
+    }
+    this.onFlash?.(this.muzWorld, suppressed ? 0xaad0ff : 0xffaa50, suppressed ? 0.9 : 9.5, suppressed ? 5.0 : 16, 0.048);
   }
   private viewKick = 0;
+  private kickVelZ = 0;
+  private kickPitch = 0;
+  private kickVelP = 0;
+  private kickRoll = 0;
   private pumpSoundStage = 0;
 
   tossDistraction() {
@@ -932,11 +995,19 @@ export class WeaponSystem {
     }
     setStyle(this.scopeEl, 'display', scoped ? 'block' : 'none');
 
-    // Viewmodel positioning, physical reload tilt, knife slash lunge, sway & bob
-    this.viewKick = Math.max(0, this.viewKick - dt * 0.55);
+    // Viewmodel positioning with damped spring-damper kickback + muzzle flip + recoil roll, sway & bob
+    const sdt = Math.min(dt, 0.04);
+    const springK = 220, damp = 24;
+    this.kickVelZ += (-springK * this.viewKick - damp * this.kickVelZ) * sdt;
+    this.viewKick = THREE.MathUtils.clamp(this.viewKick + this.kickVelZ * sdt, -0.015, 0.095);
+    this.kickVelP += (-210 * this.kickPitch - 22 * this.kickVelP) * sdt;
+    this.kickPitch = THREE.MathUtils.clamp(this.kickPitch + this.kickVelP * sdt, -0.05, 0.28);
+    this.kickRoll *= Math.exp(-16 * sdt);
+
     const r = this.rig, m = r.holder;
     m.position.lerpVectors(this.hipV, r.aimPos, this.ads);
-    m.position.z += this.viewKick;
+    m.position.z += this.viewKick * (1 - this.ads * 0.35);
+    m.position.y += this.kickPitch * 0.055 * (1 - this.ads * 0.55);
     const swap = Math.max(0, this.switchT) / 0.3;
     const slash = this.slashT > 0 ? Math.sin((1 - this.slashT / 0.36) * Math.PI) : 0;
     if (this.slashT > 0) {
@@ -957,7 +1028,7 @@ export class WeaponSystem {
     }
 
     m.position.y -= swap * 0.24 + (this.w.id !== 'knife' ? slash * 0.22 : 0);
-    m.rotation.x = this.viewKick * 1.85 - swap * 0.35;
+    m.rotation.x = this.kickPitch * (1 - this.ads * 0.42) + this.viewKick * 0.8 - swap * 0.35;
 
     const k = Math.min(1, dt * 9);
     this.swayX += (clampSway(-input.dx * 0.0008) - this.swayX) * k;
@@ -969,13 +1040,12 @@ export class WeaponSystem {
     m.position.x += this.swayX * still + Math.cos(this.bobT) * bamp;
     m.position.y += this.swayY * still - Math.abs(Math.sin(this.bobT)) * bamp * 0.8 + (moving ? 0 : Math.sin(performance.now() / 900) * 0.0018 * still);
     m.rotation.y = this.swayX * 1.5 * still;
-    m.rotation.z = -this.swayX * 2.0 * still + Math.cos(this.bobT) * bamp * 1.5;
+    m.rotation.z = -this.swayX * 2.0 * still + Math.cos(this.bobT) * bamp * 1.5 + this.kickRoll;
 
     this.view.visible = !this.binoculars && !scoped;
-    this.flashMesh.visible = this.flashT > 0 && !this.w.melee;
+    this.flashGroup.visible = this.flashT > 0 && !this.w.melee && !scoped;
     this.flashT -= dt;
-    this.flashMesh.position.set(m.position.x, m.position.y, m.position.z + r.muzzleZ);
-    this.flashMesh.rotation.z = Math.random() * 6;
+    this.flashGroup.rotation.z = Math.random() * Math.PI * 2;
     this.fx.update(dt);
 
     // HUD updates (cached DOM writes)

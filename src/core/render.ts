@@ -3,6 +3,7 @@ import { setMaxAnisotropy } from '../world/textures';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import {
   Effect,
+  EffectAttribute,
   EffectComposer,
   RenderPass,
   EffectPass,
@@ -31,11 +32,12 @@ export function prefersReducedMotion(): boolean { return reducedMotionCached; }
 const ZERO_V = new THREE.Vector3(), UP_V = new THREE.Vector3(0, 1, 0);
 
 /**
- * Fused Single-Pass GPU Shader Effect combining:
- * 1. Edge-Aware Contrast-Adaptive Super-Resolution Sharpening (FSR/RCAS neural-style detail reconstruction for NVIDIA/desktop GPUs)
- * 2. Shutter-Normalized 7-Tap Per-Pixel Camera Velocity + Sprint Radial Motion Blur (attenuated near reticle & in ADS)
+ * Fused Single-Pass Depth-Aware GPU Shader Effect combining:
+ * 1. Subtle Depth-Aware Camera Velocity + Sprint Radial Motion Blur:
+ *    - Protects foreground viewmodel weapon & hands (dist < 1.35 m -> razor sharp!)
+ *    - Progressively reduces blur on distant buildings/horizon (dist > 14..55 m -> stays sharp!)
+ * 2. Continuous Edge-Aware Contrast-Adaptive Super-Resolution Sharpening (RCAS 5-tap reconstruction)
  * 3. IGI 2 FLIR Thermal Night-Vision Optic Post-Filter
- * Compiling into EffectComposer's single EffectPass adds ZERO extra render targets or framebuffer blits!
  */
 const TACTICAL_POST_FRAG = /* glsl */ `
 uniform vec2 uMotion;
@@ -44,25 +46,36 @@ uniform float uSharpness;
 uniform float uThermal;
 uniform vec2 uTexel;
 
-void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
+void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
   vec3 col = inputColor.rgb;
 
-  // 1. Velocity + Radial Sprint Motion Blur (7-tap centered shutter kernel, center-protected for crisp aiming)
+  // Linear world-space distance in meters from depth buffer (available via EffectAttribute.DEPTH)
+  float viewZ = perspectiveDepthToViewZ(depth, cameraNear, cameraFar);
+  float dist = max(0.0, -viewZ);
+
+  // Protect our own foreground weapon/hands (< 1.35m) AND strongly reduce motion blur on far buildings/horizon (> 14m)
+  float selfProtect = smoothstep(0.95, 1.55, dist);
+  float farReduce = mix(1.0, 0.14, smoothstep(14.0, 52.0, dist)) * (1.0 - smoothstep(140.0, 210.0, dist));
+  float depthBlurWeight = selfProtect * farReduce;
+
+  // 1. Subtle Depth-Weighted Velocity + Peripheral Sprint Motion Blur (5-tap crisp kernel)
   vec2 centered = uv - 0.5;
   float r2 = dot(centered, centered);
-  vec2 vel = uMotion * (0.45 + r2 * 1.35) + centered * uRadial * (0.35 + r2 * 1.6);
-  if (dot(vel, vel) > 3.025e-7) {
-    vec2 stepV = vel / 6.0;
-    vec3 acc = col * 0.28;
-    acc += texture2D(inputBuffer, clamp(uv - stepV * 1.0, 0.001, 0.999)).rgb * 0.19;
-    acc += texture2D(inputBuffer, clamp(uv + stepV * 1.0, 0.001, 0.999)).rgb * 0.19;
-    acc += texture2D(inputBuffer, clamp(uv - stepV * 2.0, 0.001, 0.999)).rgb * 0.11;
-    acc += texture2D(inputBuffer, clamp(uv + stepV * 2.0, 0.001, 0.999)).rgb * 0.11;
-    acc += texture2D(inputBuffer, clamp(uv - stepV * 3.0, 0.001, 0.999)).rgb * 0.06;
-    acc += texture2D(inputBuffer, clamp(uv + stepV * 3.0, 0.001, 0.999)).rgb * 0.06;
+  vec2 vel = (uMotion * (0.35 + r2 * 1.1) + centered * uRadial * (0.28 + r2 * 1.4)) * depthBlurWeight;
+  float velLen2 = dot(vel, vel);
+  if (velLen2 > 2.5e-7) {
+    vec2 stepV = vel * 0.45;
+    vec3 acc = col * 0.36;
+    acc += texture2D(inputBuffer, clamp(uv - stepV, 0.001, 0.999)).rgb * 0.22;
+    acc += texture2D(inputBuffer, clamp(uv + stepV, 0.001, 0.999)).rgb * 0.22;
+    acc += texture2D(inputBuffer, clamp(uv - stepV * 2.0, 0.001, 0.999)).rgb * 0.10;
+    acc += texture2D(inputBuffer, clamp(uv + stepV * 2.0, 0.001, 0.999)).rgb * 0.10;
     col = acc;
-  } else if (uSharpness > 0.01) {
-    // 2. Contrast-Adaptive Super-Resolution Sharpening (RCAS 5-tap cross kernel reconstructs sub-pixel edges cleanly)
+  }
+
+  // 2. Continuous Contrast-Adaptive Sharpening (RCAS 5-tap cross kernel keeps textures & weapon edges sharp even while moving!)
+  float sharpAmt = uSharpness * (1.0 - clamp(velLen2 * 4200.0, 0.0, 0.55));
+  if (sharpAmt > 0.01) {
     vec3 n = texture2D(inputBuffer, uv + vec2(0.0, -uTexel.y)).rgb;
     vec3 s = texture2D(inputBuffer, uv + vec2(0.0,  uTexel.y)).rgb;
     vec3 e = texture2D(inputBuffer, uv + vec2( uTexel.x, 0.0)).rgb;
@@ -70,15 +83,14 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
     vec3 mn = min(col, min(min(n, s), min(e, w)));
     vec3 mx = max(col, max(max(n, s), max(e, w)));
     vec3 contrast = mx - mn;
-    float edgeWeight = clamp(1.0 - max(contrast.r, max(contrast.g, contrast.b)) * 1.35, 0.15, 1.0);
+    float edgeWeight = clamp(1.0 - max(contrast.r, max(contrast.g, contrast.b)) * 1.15, 0.18, 1.0);
     vec3 blurCross = (n + s + e + w) * 0.25;
-    col = max(vec3(0.0), col + (col - blurCross) * (uSharpness * edgeWeight));
+    col = max(vec3(0.0), col + (col - blurCross) * (sharpAmt * edgeWeight));
   }
 
   // 3. IGI 2 FLIR Thermal Optic Mode (cold environment deep navy/teal, hot emissive bodies blaze amber -> white-hot)
   if (uThermal > 0.01) {
     float lum = dot(col, vec3(0.299, 0.587, 0.114));
-    // Isolate true heat signatures (high warm red-orange excess from hot emissive bodies/explosions) from cold sunlit surfaces
     float warmExcess = max(0.0, col.r - max(col.g * 0.72, col.b * 1.05));
     float heat = clamp(warmExcess * 2.15 + max(0.0, col.r - 1.15) * 1.4, 0.0, 1.0);
     vec3 cold = mix(vec3(0.015, 0.045, 0.12), vec3(0.09, 0.28, 0.38), clamp(lum * 0.92, 0.0, 1.0));
@@ -102,10 +114,11 @@ class TacticalPostEffect extends Effect {
     const motion = new THREE.Vector2(0, 0);
     const texel = new THREE.Vector2(1 / Math.max(1, innerWidth), 1 / Math.max(1, innerHeight));
     const uRadial = new THREE.Uniform(0);
-    const uSharpness = new THREE.Uniform(0.55);
+    const uSharpness = new THREE.Uniform(0.62);
     const uThermal = new THREE.Uniform(0);
     super('TacticalPostEffect', TACTICAL_POST_FRAG, {
       blendFunction: BlendFunction.NORMAL,
+      attributes: EffectAttribute.DEPTH,
       uniforms: new Map<string, THREE.Uniform<any>>([
         ['uMotion', new THREE.Uniform(motion)],
         ['uRadial', uRadial],
@@ -246,13 +259,13 @@ export class Renderer {
     envSky.material.uniforms.sunPosition.value.copy(sunDir);
     envScene.add(envSky);
     scene.environment = pm.fromScene(envScene, 0, 0.1, 1000).texture;
-    scene.environmentIntensity = 1.42;
+    scene.environmentIntensity = 0.96;
     pm.dispose(); envSky.geometry.dispose(); envSky.material.dispose();
 
-    scene.fog = new THREE.FogExp2(0x9a7760, 0.0036);
+    scene.fog = new THREE.FogExp2(0x8c705c, 0.0033);
     scene.background = null;
-    scene.add(new THREE.HemisphereLight(0x9ab8e0, 0x3b332c, 2.75));
-    this.sun = new THREE.DirectionalLight(0xffa256, 3.35);
+    scene.add(new THREE.HemisphereLight(0x9bb8dc, 0x4c4238, 1.88));
+    this.sun = new THREE.DirectionalLight(0xffa85e, 2.75);
     this.sunOffset.copy(sunDir).multiplyScalar(120);
     this.sun.castShadow = true;
     Object.assign(this.sun.shadow.camera, { left: -50, right: 50, top: 50, bottom: -50, near: 1, far: 280 });
@@ -322,7 +335,7 @@ export class Renderer {
 
   private basePixelRatio() {
     const q = this.quality;
-    return q === 'ultra' ? Math.min(devicePixelRatio, 1.75) : q === 'high' ? 1.3 : q === 'medium' ? 1.0 : 0.85;
+    return q === 'ultra' ? Math.min(devicePixelRatio, 2.0) : q === 'high' ? Math.min(devicePixelRatio, 1.5) : q === 'medium' ? 1.0 : 0.85;
   }
   private applyResolution() {
     const modeScale = this.upscaleMode === 'quality' ? 0.85 : this.upscaleMode === 'native' ? 1.0 : this.resScale;
@@ -363,19 +376,19 @@ export class Renderer {
       const fx: any[] = [this.postFx];
       if (q === 'ultra' || q === 'high') {
         fx.push(new BloomEffect({
-          intensity: q === 'ultra' ? 0.78 : 0.65,
-          luminanceThreshold: 0.75,
-          luminanceSmoothing: 0.2,
+          intensity: q === 'ultra' ? 0.48 : 0.38,
+          luminanceThreshold: 1.22,
+          luminanceSmoothing: 0.25,
           mipmapBlur: true,
           resolutionScale: 0.5,
         }));
       }
       fx.push(new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC }));
       if (q === 'ultra') {
-        fx.push(new BrightnessContrastEffect({ brightness: 0.012, contrast: 0.095 }));
-        fx.push(new HueSaturationEffect({ saturation: 0.07 }));
+        fx.push(new BrightnessContrastEffect({ brightness: 0.0, contrast: 0.085 }));
+        fx.push(new HueSaturationEffect({ saturation: 0.04 }));
       } else if (q === 'high') {
-        fx.push(new BrightnessContrastEffect({ brightness: 0.008, contrast: 0.065 }));
+        fx.push(new BrightnessContrastEffect({ brightness: 0.0, contrast: 0.06 }));
       }
       fx.push(new VignetteEffect({ offset: 0.28, darkness: 0.5 }));
       this.composer.addPass(new EffectPass(this.camera, ...fx));
@@ -487,17 +500,17 @@ export class Renderer {
         this.rightVec.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
         this.upVec.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
 
-        // Shutter-normalized angular turn velocity (target 180-deg shutter at 60Hz)
-        const shutter = (0.0085 / Math.max(0.006, dt)) * this.blurAtten;
-        const dYaw = (this.fwdVec.dot(this.rightVec) - prevFwd.dot(this.rightVec)) * 38 * shutter;
-        const dPitch = (this.fwdVec.dot(this.upVec) - prevFwd.dot(this.upVec)) * 38 * shutter;
-        mx = THREE.MathUtils.clamp(dYaw, -0.026, 0.026);
-        my = THREE.MathUtils.clamp(-dPitch, -0.022, 0.022);
+        // Subtle shutter-normalized angular turn velocity (~65% lighter than before; depth-attenuated in shader!)
+        const shutter = (0.0055 / Math.max(0.006, dt)) * this.blurAtten;
+        const dYaw = (this.fwdVec.dot(this.rightVec) - prevFwd.dot(this.rightVec)) * 22 * shutter;
+        const dPitch = (this.fwdVec.dot(this.upVec) - prevFwd.dot(this.upVec)) * 22 * shutter;
+        mx = THREE.MathUtils.clamp(dYaw, -0.0085, 0.0085);
+        my = THREE.MathUtils.clamp(-dPitch, -0.007, 0.007);
 
-        // Forward sprint / zipline radial velocity blur at screen periphery
+        // Gentle forward sprint / zipline peripheral radial blur
         const moveFwd = this.velVec.copy(this.camera.position).sub(this.prevCamPos).dot(this.fwdVec) / dt;
-        if (moveFwd > 4.6) {
-          radial = THREE.MathUtils.clamp((moveFwd - 4.6) * 0.0018 * this.blurAtten, 0, 0.018);
+        if (moveFwd > 4.8) {
+          radial = THREE.MathUtils.clamp((moveFwd - 4.8) * 0.00085 * this.blurAtten, 0, 0.0055);
         }
       }
       this.prevCamQ.copy(this.camera.quaternion);
@@ -505,7 +518,7 @@ export class Renderer {
       this.hasPrevCam = true;
 
       const effScale = this.upscaleMode === 'quality' ? 0.85 : this.resScale;
-      const sharp = this.quality === 'ultra' ? (effScale < 0.98 ? 0.78 : 0.52) : (effScale < 0.98 ? 0.65 : 0.38);
+      const sharp = this.quality === 'ultra' ? (effScale < 0.98 ? 0.92 : 0.72) : (effScale < 0.98 ? 0.82 : 0.62);
       const pr = this.gl.getPixelRatio();
       this.postFx.setParams(mx, my, radial, sharp, this.thermalBlend, innerWidth * pr, innerHeight * pr);
     }

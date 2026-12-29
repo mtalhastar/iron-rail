@@ -1,0 +1,18 @@
+3D Weapon Models Attribution (public/models/weapons/*.glb)
+==========================================================
+
+Models included:
+- knife.glb   (combat-knife.glb)
+- pistol.glb  (suppressed-pistol.glb)
+- deagle.glb  (hand-cannon.glb)
+- smg.glb     (compact-submachine-gun.glb)
+- rifle.glb   (classic-assault-rifle.glb)
+- shotgun.glb (pump-shotgun.glb)
+- sniper.glb  (marksman-rifle.glb)
+
+Source: inhabitants/sint-3d (Arsenal Pack) via 00dust81-hub/complete-3d-combat-pack
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+
+Modifications: Optimized for real-time WebGL2 rendering using gltf-transform
+(Meshopt geometry compression, triangle simplification, and 1024px WebP PBR textures).

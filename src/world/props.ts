@@ -15,33 +15,68 @@ export function buildProp(b: Batch, p: PropDef, glows: GlowDef[], terminals: Rec
 
   switch (p.t) {
     case 'container': {
-      const cols = [0xb24834, 0x3b6fa2, 0x4b874b, 0xb08036, 0x8e3838, 0x627380, 0xb8b09c];
+      // Realistic weathered matte-painted ISO 20ft freight containers (recessed corrugated bays, corner twist-lock castings,
+      // top/bottom I-beam rails, forklift pockets, air vents, dark ground contact skirt, and full double cargo doors!)
+      const cols = [0xa64a38, 0x3f6b94, 0x4c7c4e, 0xa87c3a, 0x863b3a, 0x627380, 0xa49c8c];
       const baseCol = p.color ?? cols[Math.floor(rnd(1) * cols.length)];
       for (let i = 0; i < (p.n ?? 1); i++) {
         const y = i * 2.6, col = i ? cols[Math.floor(rnd(3 + i) * cols.length)] : baseCol;
-        const tx = rnd(2 + i) > 0.68 ? 'rust' : 'metal';
-        box(0, y + 1.3, 0, 6.1, 2.56, 2.44, tx, col, { rough: 0.52, metal: 0.48 });
-        // heavy corner-post steel castings
-        for (const sx of [-2.98, 2.98]) for (const sz of [-1.18, 1.18]) box(sx, y + 1.3, sz, 0.18, 2.6, 0.18, 'metal', 0x34393e, { collide: false, rough: 0.45, metal: 0.7 });
-        // corrugated side ribs (lean vertical ribs give crisp low-angle dusk specular bands)
-        for (let rx = -2.2; rx <= 2.2; rx += 0.88) for (const sz of [-1.24, 1.24]) box(rx, y + 1.3, sz, 0.12, 2.34, 0.06, tx, col, { collide: false, rough: 0.5, metal: 0.5 });
-        // top/bottom perimeter rails
-        for (const ry of [y + 0.08, y + 2.52]) box(0, ry, 0, 6.14, 0.14, 2.48, 'metal', 0x3b4046, { collide: false, rough: 0.5, metal: 0.65 });
-        // rear double-door frame + vertical steel locking rods
-        box(3.05, y + 1.3, 0, 0.08, 2.42, 2.26, 'metal', 0x5c6066, { collide: false, rough: 0.52, metal: 0.6 });
-        box(3.1, y + 1.3, 0, 0.04, 2.38, 0.04, 'metal', 0x1a1d20, { collide: false });
-        for (const rz of [-0.55, -0.25, 0.25, 0.55]) box(3.11, y + 1.3, rz, 0.04, 2.24, 0.04, 'metal', 0x9aa2aa, { collide: false, rough: 0.3, metal: 0.85 });
+        const tx = rnd(2 + i) > 0.66 ? 'rust' : 'metal';
+        // Recessed main corrugated steel hull (slightly inset from corner rails -> deep realistic shadow reveal!)
+        box(0, y + 1.3, 0, 5.96, 2.38, 2.32, tx, col, { rough: 0.78, metal: 0.28 });
+        // Dark weathered underside skid & bottom contact shadow trim
+        if (i === 0) box(0, 0.04, 0, 6.08, 0.08, 2.42, 'metal', 0x1c1f22, { collide: false, rough: 0.92, metal: 0.25 });
+        // Heavy cast-steel corner posts + top/bottom corner twist-lock blocks
+        for (const sx of [-2.96, 2.96]) for (const sz of [-1.14, 1.14]) {
+          box(sx, y + 1.3, sz, 0.22, 2.58, 0.22, 'metal', 0x2c3035, { collide: false, rough: 0.72, metal: 0.48 });
+          for (const cy of [y + 0.12, y + 2.48]) box(sx, cy, sz, 0.26, 0.22, 0.26, 'metal', 0x22262a, { collide: false, rough: 0.68, metal: 0.58 });
+        }
+        // Top & bottom structural steel I-beam side rails + dark forklift pocket slots along bottom rail
+        for (const ry of [y + 0.1, y + 2.5]) {
+          box(0, ry, -1.16, 5.84, 0.16, 0.16, 'metal', 0x30353a, { collide: false, rough: 0.74, metal: 0.45 });
+          box(0, ry, 1.16, 5.84, 0.16, 0.16, 'metal', 0x30353a, { collide: false, rough: 0.74, metal: 0.45 });
+        }
+        for (const fx of [-1.05, 1.05]) for (const sz of [-1.24, 1.24]) {
+          box(fx, y + 0.1, sz, 0.42, 0.11, 0.04, 'metal', 0x121416, { collide: false, rough: 0.95, metal: 0.1 });
+        }
+        // Dense vertical trapezoidal corrugation ribs along both long sides + roof ribs
+        for (let rx = -2.52; rx <= 2.52; rx += 0.42) {
+          for (const sz of [-1.18, 1.18]) {
+            box(rx, y + 1.3, sz, 0.14, 2.26, 0.08, tx, col, { collide: false, rough: 0.76, metal: 0.3 });
+          }
+          box(rx, y + 2.53, 0, 0.16, 0.07, 2.24, tx, col, { collide: false, rough: 0.8, metal: 0.28 });
+        }
+        // Upper corner ventilation louvers & industrial shipping placard on each side
+        for (const sz of [-1.22, 1.22]) {
+          box(-2.35, y + 2.15, sz, 0.32, 0.14, 0.04, 'metal', 0x1e2226, { collide: false, rough: 0.82, metal: 0.35 });
+          box(2.15, y + 1.72, sz, 0.82, 0.34, 0.025, 'plaster', 0xc2b89a, { collide: false, rough: 0.92, metal: 0.02 });
+        }
+        // Recessed rear double cargo doors + dark rubber center gasket + 4 vertical galvanized locking rods + cam handles
+        box(2.99, y + 1.3, 0, 0.1, 2.34, 2.18, 'metal', 0x454a50, { collide: false, rough: 0.74, metal: 0.42 });
+        box(3.05, y + 1.3, 0, 0.04, 2.34, 0.05, 'metal', 0x14171a, { collide: false, rough: 0.9, metal: 0.1 });
+        for (const rz of [-0.62, -0.26, 0.26, 0.62]) {
+          box(3.07, y + 1.3, rz, 0.045, 2.24, 0.045, 'metal', 0x7e858c, { collide: false, rough: 0.52, metal: 0.65 });
+          box(3.1, y + 1.02, rz + 0.06, 0.04, 0.06, 0.18, 'metal', 0x262a2e, { collide: false, rough: 0.65, metal: 0.55 });
+        }
       }
       break;
     }
     case 'crates': {
+      // Framed military freight crates with recessed plank panels, diagonal wood X-bracing & corner steel brackets
       const n = p.n ?? 3;
       for (let i = 0; i < n; i++) {
         const lx = (i % 2) * 1.25 - 0.6, ly = 0.55 + Math.floor(i / 2) * 1.1, lz = ((i * 0.3) % 0.4) - 0.2;
-        const col = [0xc2a27c, 0xb8966e, 0xcab08a][i % 3];
-        box(lx, ly, lz, 1.15, 1.1, 1.15, 'wood', col, { rough: 0.86 });
-        // wooden corner battens
-        for (const ry of [-0.48, 0.48]) box(lx, ly + ry, lz, 1.19, 0.1, 1.19, 'wood', 0x6e5234, { collide: false, rough: 0.9 });
+        const col = [0x9e7f5d, 0x947452, 0xa88c68][i % 3];
+        box(lx, ly, lz, 1.08, 1.02, 1.08, 'wood', col, { rough: 0.9 });
+        // Thick perimeter wooden frame battens + top/bottom rims
+        for (const ry of [-0.47, 0.47]) box(lx, ly + ry, lz, 1.18, 0.11, 1.18, 'wood', 0x62482e, { collide: false, rough: 0.92 });
+        for (const sx of [-0.53, 0.53]) for (const sz of [-0.53, 0.53]) {
+          box(lx + sx, ly, lz + sz, 0.11, 0.98, 0.11, 'wood', 0x5c432a, { collide: false, rough: 0.92 });
+          // Steel corner reinforcement brackets
+          for (const cy of [-0.47, 0.47]) box(lx + sx * 1.03, ly + cy, lz + sz * 1.03, 0.14, 0.12, 0.14, 'metal', 0x2b2f33, { collide: false, rough: 0.68, metal: 0.55 });
+        }
+        // Diagonal brace strip across front/back faces
+        for (const sz of [-0.56, 0.56]) box(lx, ly, lz + sz, 0.92, 0.09, 0.04, 'wood', 0x6a4f33, { collide: false, rotZ: 0.72, rough: 0.92 });
       }
       break;
     }
@@ -145,10 +180,12 @@ export function buildProp(b: Batch, p: PropDef, glows: GlowDef[], terminals: Rec
     case 'cabinet': box(0, 0.65, 0, 0.5, 1.3, 0.6, 'metal', 0x5e666e, { rough: 0.48, metal: 0.55 }); break;
     case 'bench': box(0, 0.3, 0, p.w ?? 1.8, 0.09, 0.45, 'wood', 0x6a4a2a, { collide: false }); box(0, 0.15, 0, (p.w ?? 1.8) - 0.2, 0.3, 0.38, 'metal', 0x34383d); break;
     case 'barrier': {
-      // realistic sloped Jersey concrete barrier
-      box(0, 0.22, 0, 3, 0.44, 0.62, 'concrete', 0xa6a296, { rough: 0.9 });
-      box(0, 0.62, 0, 3, 0.42, 0.34, 'concrete', 0xb2aea2, { rough: 0.9 });
-      for (const sx of [-1.2, 1.2]) box(sx, 0.72, 0.18, 0.22, 0.08, 0.02, 'metal', 0xff9a20, { collide: false, emissive: 0x552200 });
+      // Realistic 3-tier tapered Jersey concrete barrier with weathered base skirt, drainage slots & reflectors
+      box(0, 0.14, 0, 3.0, 0.28, 0.66, 'concrete', 0x868279, { rough: 0.94 });
+      box(0, 0.42, 0, 2.98, 0.30, 0.48, 'concrete', 0x989489, { rough: 0.92 });
+      box(0, 0.72, 0, 2.96, 0.32, 0.26, 'concrete', 0xa4a095, { rough: 0.9 });
+      for (const sx of [-0.9, 0.9]) box(sx, 0.08, 0, 0.44, 0.14, 0.68, 'concrete', 0x363430, { collide: false, rough: 0.98 });
+      for (const sx of [-1.15, 1.15]) box(sx, 0.76, 0.14, 0.24, 0.08, 0.025, 'metal', 0xd88218, { collide: false, emissive: 0x381600 });
       break;
     }
     case 'sandbags': {

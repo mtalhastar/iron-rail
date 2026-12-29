@@ -24,9 +24,13 @@ const MAT = {
   tritium: new THREE.MeshStandardMaterial({ color: 0x70ffa0, emissive: 0x45ff80, emissiveIntensity: 2.4, roughness: 0.2 }),
   amberDot: new THREE.MeshStandardMaterial({ color: 0xffd060, emissive: 0xffaa30, emissiveIntensity: 2.5, roughness: 0.2 }),
   lens: new THREE.MeshStandardMaterial({ color: 0x163648, roughness: 0.06, metalness: 0.94, envMapIntensity: 2.2 }),
-  glove: new THREE.MeshStandardMaterial({ color: 0x1c1f1d, roughness: 0.75, metalness: 0.06, normalMap: MICRO_NORM, normalScale: new THREE.Vector2(0.4, 0.4) }),
-  glovePad: new THREE.MeshStandardMaterial({ color: 0x2b302d, roughness: 0.6, metalness: 0.14, normalMap: MICRO_NORM, normalScale: new THREE.Vector2(0.48, 0.48) }),
-  sleeve: new THREE.MeshStandardMaterial({ color: 0x2d3629, roughness: 0.85, metalness: 0.03, normalMap: MICRO_NORM, normalScale: new THREE.Vector2(0.45, 0.45) }),
+  glove: new THREE.MeshStandardMaterial({ color: 0x1c1f1d, roughness: 0.78, metalness: 0.05, normalMap: MICRO_NORM, normalScale: new THREE.Vector2(0.42, 0.42) }),
+  glovePad: new THREE.MeshStandardMaterial({ color: 0x2b302d, roughness: 0.58, metalness: 0.16, normalMap: MICRO_NORM, normalScale: new THREE.Vector2(0.48, 0.48) }),
+  sleeve: new THREE.MeshStandardMaterial({ color: 0x2d3629, roughness: 0.88, metalness: 0.02, normalMap: MICRO_NORM, normalScale: new THREE.Vector2(0.48, 0.48) }),
+  skin: new THREE.MeshStandardMaterial({ color: 0xb8815f, roughness: 0.7, metalness: 0.0, normalMap: MICRO_NORM, normalScale: new THREE.Vector2(0.18, 0.18), envMapIntensity: 0.45 }),
+  skinShadow: new THREE.MeshStandardMaterial({ color: 0x9e6a4a, roughness: 0.74, metalness: 0.0, normalMap: MICRO_NORM, normalScale: new THREE.Vector2(0.18, 0.18), envMapIntensity: 0.42 }),
+  nail: new THREE.MeshStandardMaterial({ color: 0xd4ad96, roughness: 0.46, metalness: 0.03, envMapIntensity: 0.55 }),
+  watchDial: new THREE.MeshStandardMaterial({ color: 0x14221c, roughness: 0.18, metalness: 0.75, emissive: 0x123828, emissiveIntensity: 0.7 }),
 };
 
 export interface ArticulatedWeaponRig {
@@ -49,6 +53,8 @@ export interface ArticulatedWeaponRig {
   magDropDir: THREE.Vector3;
   aimPos: THREE.Vector3;
   muzzleZ: number;
+  muzzleY: number;
+  isGlb?: boolean;
 }
 
 function outline(pts: P[], path: THREE.Path) {
@@ -126,49 +132,182 @@ function finishPart(g: THREE.Group, muzzle = 0, sightY = 0.028) {
   return g;
 }
 
-/** Sculpted tactical gloved hand + forearm anchored at palm `(0,0,0)`. */
+/**
+ * Anatomically sculpted human tactical operator hand + bare tanned forearm + rolled BDU sleeve + fingerless combat glove.
+ * Anchored at palm `(0,0,0)` with distinct trigger-hand (`right`) and support-cradle (`left`) finger poses,
+ * multi-phalanx curled human fingers, knuckles, fingernails, thumb muscles, and a tactical wrist watch on the left wrist.
+ */
 export function buildTacticalHand(side: 'left' | 'right'): THREE.Group {
   const s = side === 'right' ? 1 : -1;
   const g = new THREE.Group();
-  const limb = (from: THREE.Vector3, to: THREE.Vector3, r0: number, r1: number, mat: THREE.Material) => {
+  const up = new THREE.Vector3(0, 1, 0);
+
+  const limb = (from: THREE.Vector3, to: THREE.Vector3, r0: number, r1: number, mat: THREE.Material, sx = 1, sz = 1, seg = 16) => {
     const dir = to.clone().sub(from), len = dir.length();
-    const cyl = new THREE.CylinderGeometry(r1, r0, len, 16);
+    const cyl = new THREE.CylinderGeometry(r1, r0, len, seg);
+    if (sx !== 1 || sz !== 1) cyl.scale(sx, 1, sz);
     const m = new THREE.Mesh(cyl, mat);
     m.position.copy(from).addScaledVector(dir, 0.5);
-    m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+    m.quaternion.setFromUnitVectors(up, dir.normalize());
     return m;
   };
-  const elbow = new THREE.Vector3(s * 0.21, -0.22, 0.34);
-  const cuff = new THREE.Vector3(s * 0.042, -0.032, 0.075);
-  const wrist = new THREE.Vector3(s * 0.016, -0.012, 0.032);
-  const palm = new THREE.Vector3(0, 0, 0);
+  const joint = (p: THREE.Vector3, rx: number, ry: number, rz: number, mat: THREE.Material) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 10), mat);
+    m.scale.set(rx, ry, rz);
+    m.position.copy(p);
+    return m;
+  };
+  // Multi-phalanx articulated human finger (proximal gloved base -> bare skin middle -> distal tip + fingernail!)
+  const addFinger = (
+    p0: THREE.Vector3,
+    p1: THREE.Vector3,
+    p2: THREE.Vector3,
+    p3: THREE.Vector3,
+    radius: number,
+    gloveBase = true
+  ) => {
+    g.add(limb(p0, p1, radius * 1.06, radius * 0.96, gloveBase ? MAT.glove : MAT.skin, 1, 1, 10));
+    g.add(joint(p1, radius * 0.98, radius * 0.96, radius * 0.98, MAT.skinShadow));
+    g.add(limb(p1, p2, radius * 0.92, radius * 0.84, MAT.skin, 1, 1, 10));
+    g.add(joint(p2, radius * 0.84, radius * 0.84, radius * 0.84, MAT.skinShadow));
+    g.add(limb(p2, p3, radius * 0.82, radius * 0.68, MAT.skin, 1, 1, 10));
+    g.add(joint(p3, radius * 0.68, radius * 0.62, radius * 0.68, MAT.skin));
+    // Subtle human fingernail plate on outer dorsal tip
+    const tipDir = p3.clone().sub(p2).normalize();
+    const nail = new THREE.Mesh(new THREE.SphereGeometry(radius * 0.52, 8, 6), MAT.nail);
+    nail.scale.set(0.95, 0.35, 1.15);
+    nail.position.copy(p3).addScaledVector(tipDir, -radius * 0.28).add(new THREE.Vector3(s * radius * 0.22, radius * 0.44, 0));
+    g.add(nail);
+  };
 
-  g.add(limb(elbow, cuff, 0.046, 0.036, MAT.sleeve));
-  const strap = new THREE.Mesh(new THREE.CylinderGeometry(0.0375, 0.0375, 0.022, 16), MAT.polymer);
-  strap.position.copy(cuff);
-  strap.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), wrist.clone().sub(elbow).normalize());
-  g.add(strap);
-  g.add(limb(cuff, wrist, 0.033, 0.028, MAT.glove));
-  g.add(limb(wrist, palm, 0.028, 0.025, MAT.glove));
+  // Forearm path: rolled olive BDU sleeve -> fuller muscular tanned human forearm -> wrist -> fingerless combat glove -> palm
+  const elbow = new THREE.Vector3(s * 0.22, -0.23, 0.35);
+  const sleeveRoll = new THREE.Vector3(s * 0.088, -0.082, 0.145);
+  const wrist = new THREE.Vector3(s * 0.028, -0.02, 0.052);
+  const gloveStart = new THREE.Vector3(s * 0.018, -0.014, 0.035);
+  const palmCenter = new THREE.Vector3(s * 0.004, -0.004, -0.002);
 
-  // Rounded knuckle protector
-  const pad = new THREE.Mesh(new THREE.CapsuleGeometry(0.008, 0.022, 4, 10), MAT.glovePad);
-  pad.position.set(s * 0.008, 0.015, 0.003);
-  pad.rotation.set(0, 0, Math.PI / 2 - s * 0.25);
-  g.add(pad);
+  // 1. Rolled combat sleeve + thick folded BDU cloth cuff (frames edge naturally)
+  g.add(limb(elbow, sleeveRoll, 0.056, 0.047, MAT.sleeve, 1.06, 0.94));
+  const cuffDir = wrist.clone().sub(elbow).normalize();
+  const cuffRing = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.0095, 10, 18), MAT.sleeve);
+  cuffRing.position.copy(sleeveRoll);
+  cuffRing.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), cuffDir);
+  g.add(cuffRing);
 
-  const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.0085, 0.026, 4, 10), MAT.glove);
-  thumb.position.set(-s * 0.012, 0.018, -0.012);
-  thumb.rotation.set(0.35, s * 0.45, Math.PI * 0.38 * s);
-  g.add(thumb);
+  // 2. Muscular tapered bare human skin forearm + oval wrist contour
+  g.add(limb(sleeveRoll, wrist, 0.041, 0.031, MAT.skin, 1.14, 0.88));
+  g.add(joint(wrist, 0.031, 0.025, 0.029, MAT.skinShadow));
 
-  for (let i = 0; i < 4; i++) {
-    const f = new THREE.Mesh(new THREE.CapsuleGeometry(0.0076, 0.028, 4, 10), MAT.glove);
-    f.rotation.z = Math.PI / 2;
-    f.rotation.y = s * 0.14;
-    f.position.set(-s * 0.004, 0.011 - i * 0.0145, -0.016 - (i === 0 ? 0.006 : 0));
-    g.add(f);
+  // Tactical field watch on left bare wrist
+  if (side === 'left') {
+    const watchPos = sleeveRoll.clone().lerp(wrist, 0.72);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.0335, 0.0335, 0.017, 16), MAT.polymer);
+    band.scale.set(1.14, 1, 0.9);
+    band.position.copy(watchPos);
+    band.quaternion.setFromUnitVectors(up, cuffDir);
+    g.add(band);
+    const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.0175, 0.0185, 0.0085, 16), MAT.blued);
+    bezel.position.copy(watchPos).add(new THREE.Vector3(-0.006, 0.028, 0));
+    bezel.rotation.set(0.25, 0, 0.35);
+    g.add(bezel);
+    const face = new THREE.Mesh(new THREE.CylinderGeometry(0.0145, 0.0145, 0.0095, 14), MAT.watchDial);
+    face.position.copy(bezel.position);
+    face.rotation.copy(bezel.rotation);
+    g.add(face);
   }
+
+  // 3. Fingerless tactical glove wrist strap + sculpted metacarpal palm & backhand + molded carbon knuckle guard
+  const strap = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.033, 0.02, 16), MAT.polymer);
+  strap.scale.set(1.14, 1, 0.88);
+  strap.position.copy(gloveStart);
+  strap.quaternion.setFromUnitVectors(up, cuffDir);
+  g.add(strap);
+  g.add(limb(gloveStart, palmCenter, 0.031, 0.026, MAT.glove, 1.15, 0.74));
+
+  // Sculpted anatomical palm core + thenar (thumb base) & hypothenar (pinky edge) muscle pads
+  const palm = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), MAT.glove);
+  palm.scale.set(0.02, 0.036, 0.033);
+  palm.position.set(s * 0.005, -0.004, -0.006);
+  g.add(palm);
+
+  const thenar = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 10), MAT.glovePad);
+  thenar.scale.set(0.015, 0.022, 0.022);
+  thenar.position.set(-s * 0.004, 0.008, 0.002);
+  g.add(thenar);
+
+  // Molded carbon knuckle armor ridge across the back of the hand
+  for (let i = 0; i < 4; i++) {
+    const kn = new THREE.Mesh(new THREE.SphereGeometry(0.0072, 10, 8), MAT.glovePad);
+    kn.scale.set(0.75, 0.95, 1.05);
+    kn.position.set(s * 0.019, 0.019 - i * 0.0145, -0.022 + i * 0.0025);
+    g.add(kn);
+  }
+
+  // 4. Anatomically posed bare human skin fingers + thumb!
+  if (side === 'right') {
+    // RIGHT TRIGGER HAND: Thumb wraps across upper backstrap; index extends along trigger/frame; 3 fingers curl tightly around grip
+    addFinger(
+      new THREE.Vector3(-0.002, 0.016, 0.006),
+      new THREE.Vector3(-0.015, 0.024, -0.008),
+      new THREE.Vector3(-0.023, 0.022, -0.026),
+      new THREE.Vector3(-0.024, 0.016, -0.04),
+      0.0082,
+      false
+    );
+    // Extended trigger index finger (bare skin curving cleanly toward trigger)
+    addFinger(
+      new THREE.Vector3(0.014, 0.019, -0.024),
+      new THREE.Vector3(0.013, 0.018, -0.046),
+      new THREE.Vector3(0.004, 0.015, -0.064),
+      new THREE.Vector3(-0.008, 0.012, -0.072),
+      0.0068,
+      true
+    );
+    // Middle, ring, pinky fingers curled tightly around pistol grip
+    const curlSpecs = [
+      { y: 0.004, len: 1.02, r: 0.007 },
+      { y: -0.011, len: 0.95, r: 0.0065 },
+      { y: -0.025, len: 0.82, r: 0.0058 },
+    ];
+    for (const f of curlSpecs) {
+      addFinger(
+        new THREE.Vector3(0.013, f.y, -0.021),
+        new THREE.Vector3(0.009, f.y - 0.002, -0.021 - 0.024 * f.len),
+        new THREE.Vector3(-0.012, f.y - 0.003, -0.024 - 0.022 * f.len),
+        new THREE.Vector3(-0.022, f.y - 0.002, -0.014 - 0.012 * f.len),
+        f.r,
+        true
+      );
+    }
+  } else {
+    // LEFT SUPPORT HAND: Cupped underneath forend/slide with thumb angled forward along left side & 4 curved human skin fingers cradling right side
+    addFinger(
+      new THREE.Vector3(-0.006, 0.014, 0.004),
+      new THREE.Vector3(-0.016, 0.024, -0.014),
+      new THREE.Vector3(-0.015, 0.027, -0.036),
+      new THREE.Vector3(-0.01, 0.026, -0.052),
+      0.0082,
+      false
+    );
+    const supportSpecs = [
+      { z: -0.026, y: -0.004, len: 0.98, r: 0.0068 },
+      { z: -0.014, y: -0.009, len: 1.04, r: 0.007 },
+      { z: -0.002, y: -0.014, len: 0.96, r: 0.0065 },
+      { z: 0.01, y: -0.018, len: 0.82, r: 0.0058 },
+    ];
+    for (const f of supportSpecs) {
+      addFinger(
+        new THREE.Vector3(-0.008, f.y - 0.006, f.z),
+        new THREE.Vector3(0.012, f.y - 0.006, f.z - 0.006),
+        new THREE.Vector3(0.026 * f.len, f.y + 0.009, f.z - 0.009),
+        new THREE.Vector3(0.024 * f.len, f.y + 0.024 * f.len, f.z - 0.01),
+        f.r,
+        true
+      );
+    }
+  }
+
   return finishPart(g);
 }
 
@@ -208,6 +347,7 @@ function makeRig(opts: {
 
   const sightY = ((gun.userData.sightY as number) ?? 0.028) * scale;
   const muzzleZ = -((gun.userData.muzzleU as number) ?? 0.4) * scale;
+  const muzzleY = sightY * 0.55;
   const aimPos = new THREE.Vector3(0, -sightY, opts.foreAimZ ?? -0.35);
 
   return {
@@ -221,8 +361,145 @@ function makeRig(opts: {
     boltGrab: opts.boltGrab.clone().multiplyScalar(scale),
     boltTravel: opts.boltTravel,
     magDropDir: opts.magDropDir.clone().normalize(),
-    aimPos, muzzleZ,
+    aimPos, muzzleZ, muzzleY,
   };
+}
+
+/**
+ * Calibration specs for full 3D PBR `.glb` weapon models (`public/models/weapons/*.glb`):
+ * - `length`: real-world model length along barrel axis (metres, pre-rig-scale)
+ * - `gripZFrac`: fraction from rear (0) to muzzle (1) where the trigger/grip anchor sits at `(0,0,0)`
+ * - `barrelYFrac`: fraction from bottom (0) to top (1) where the barrel centerline sits at `y=0`
+ * - `flipY`: if the GLB was exported pointing along `+Z` instead of `-Z`, auto-detector or explicit flip turns it forward
+ */
+const GLB_WEAPON_SPECS: Record<string, {
+  length: number; gripZFrac: number; barrelYFrac: number;
+  rightPos: [number, number, number]; leftPos: [number, number, number];
+  aimYOffset?: number; aimZ?: number; rot?: [number, number, number];
+}> = {
+  knife:   { length: 0.31, gripZFrac: 0.30, barrelYFrac: 0.50, rightPos: [0.008, -0.015, 0.02], leftPos: [-0.095, -0.065, -0.02], aimZ: -0.34, rot: [0.35, -0.22, 0.14] },
+  pistol:  { length: 0.35, gripZFrac: 0.24, barrelYFrac: 0.74, rightPos: [0.012, -0.062, -0.014], leftPos: [-0.014, -0.072, -0.022], aimYOffset: 0.022, aimZ: -0.35 },
+  deagle:  { length: 0.29, gripZFrac: 0.24, barrelYFrac: 0.72, rightPos: [0.012, -0.066, -0.012], leftPos: [-0.014, -0.076, -0.02], aimYOffset: 0.026, aimZ: -0.34 },
+  smg:     { length: 0.64, gripZFrac: 0.38, barrelYFrac: 0.70, rightPos: [0.014, -0.056, -0.005], leftPos: [-0.016, -0.028, -0.24], aimYOffset: 0.032, aimZ: -0.32 },
+  rifle:   { length: 0.88, gripZFrac: 0.39, barrelYFrac: 0.68, rightPos: [0.014, -0.058, -0.005], leftPos: [-0.016, -0.026, -0.34], aimYOffset: 0.036, aimZ: -0.31 },
+  shotgun: { length: 0.94, gripZFrac: 0.37, barrelYFrac: 0.72, rightPos: [0.014, -0.056, -0.002], leftPos: [-0.016, -0.024, -0.38], aimYOffset: 0.032, aimZ: -0.32 },
+  sniper:  { length: 1.14, gripZFrac: 0.38, barrelYFrac: 0.62, rightPos: [0.014, -0.056, -0.002], leftPos: [-0.016, -0.022, -0.40], aimYOffset: 0.068, aimZ: -0.24 },
+};
+
+/**
+ * Detect whether a Z-aligned firearm/knife GLB has its muzzle/blade tip at `-Z` or `+Z`
+ * by measuring the vertical Y-extent of vertices in the front 25% vs rear 25% slices
+ * (the muzzle/blade tip is always vertically slimmer than the grip/buttstock/guard!).
+ */
+function detectMuzzleAtPlusZ(root: THREE.Object3D, minZ: number, maxZ: number): boolean {
+  const span = Math.max(1e-4, maxZ - minZ);
+  const cutNeg = minZ + span * 0.25;
+  const cutPos = maxZ - span * 0.25;
+  let negMinY = 1e9, negMaxY = -1e9, posMinY = 1e9, posMaxY = -1e9;
+  const v = new THREE.Vector3();
+  root.updateMatrixWorld(true);
+  root.traverse(o => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !m.geometry?.attributes?.position) return;
+    const p = m.geometry.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i).applyMatrix4(m.matrixWorld);
+      if (v.z <= cutNeg) { if (v.y < negMinY) negMinY = v.y; if (v.y > negMaxY) negMaxY = v.y; }
+      else if (v.z >= cutPos) { if (v.y < posMinY) posMinY = v.y; if (v.y > posMaxY) posMaxY = v.y; }
+    }
+  });
+  const negH = negMaxY > negMinY ? negMaxY - negMinY : 1;
+  const posH = posMaxY > posMinY ? posMaxY - posMinY : 1;
+  return posH < negH; // true => thinner muzzle end is currently at +Z, so rotate 180 deg around Y!
+}
+
+/**
+ * Upgrade an `ArticulatedWeaponRig` with a loaded full 3D PBR `.glb` weapon mesh while preserving
+ * realistic human hands, physical reload magazine/shell extraction, recoil, and muzzle flash anchors.
+ */
+export function attachGlbWeaponToRig(rig: ArticulatedWeaponRig, id: string, glbScene: THREE.Group) {
+  const spec = GLB_WEAPON_SPECS[id];
+  if (!spec) return;
+
+  const model = glbScene.clone(true);
+  model.traverse(o => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.castShadow = true;
+    m.receiveShadow = true;
+    m.frustumCulled = false;
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    for (const mat of mats) {
+      const std = mat as THREE.MeshStandardMaterial;
+      if (std && std.isMeshStandardMaterial) {
+        std.envMapIntensity = 1.15;
+        std.roughness = Math.min(0.88, Math.max(0.24, std.roughness || 0.45));
+      }
+    }
+  });
+
+  // Measure raw bounds and orient barrel strictly toward -Z (forward away from camera)
+  const rawBox = new THREE.Box3().setFromObject(model);
+  const rawSize = rawBox.getSize(new THREE.Vector3());
+  const wrap = new THREE.Group();
+  wrap.add(model);
+
+  // If longest horizontal axis is X instead of Z, rotate 90 deg so weapon runs along Z
+  if (rawSize.x > rawSize.z * 1.15) {
+    model.rotation.y = Math.PI / 2;
+    wrap.updateMatrixWorld(true);
+    rawBox.setFromObject(wrap);
+    rawSize.copy(rawBox.getSize(new THREE.Vector3()));
+  }
+  if (detectMuzzleAtPlusZ(wrap, rawBox.min.z, rawBox.max.z)) {
+    model.rotation.y += Math.PI;
+    wrap.updateMatrixWorld(true);
+    rawBox.setFromObject(wrap);
+    rawSize.copy(rawBox.getSize(new THREE.Vector3()));
+  }
+
+  // Scale to authentic real-world weapon length (accounting for rig.gun.scale)
+  const gunScale = rig.gun.scale.x || 1;
+  const targetLen = spec.length / gunScale;
+  const sc = targetLen / Math.max(0.05, rawSize.z);
+  model.scale.multiplyScalar(sc);
+  wrap.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(wrap);
+  const sz = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+
+  // Position so grip sits at (0,0,0), barrel centerline sits near y=0, and muzzle extends toward -Z
+  const gripWorldZ = box.max.z - sz.z * spec.gripZFrac;
+  const barrelWorldY = box.min.y + sz.y * spec.barrelYFrac;
+  model.position.x -= center.x;
+  model.position.y -= barrelWorldY;
+  model.position.z -= gripWorldZ;
+  if (spec.rot) wrap.rotation.set(spec.rot[0], spec.rot[1], spec.rot[2]);
+
+  // Remove old procedural static receiver meshes from rig.gun, keeping articulated mag/shell for reload animation!
+  for (const child of [...rig.gun.children]) {
+    if (child === rig.mag || child === rig.shell) continue;
+    rig.gun.remove(child);
+  }
+  rig.bolt = undefined;
+  rig.pump = undefined;
+  rig.gun.add(wrap);
+  rig.isGlb = true;
+  if (rig.mag) rig.mag.visible = false; // hidden while seated inside GLB; pops out visibly in left hand during reloads!
+
+  // Update hand rest poses, ADS sight alignment, and exact barrel muzzle anchor
+  rig.rightRest.set(spec.rightPos[0], spec.rightPos[1], spec.rightPos[2]);
+  rig.leftRest.set(spec.leftPos[0], spec.leftPos[1], spec.leftPos[2]);
+  rig.rightHand.position.copy(rig.rightRest);
+  rig.leftHand.position.copy(rig.leftRest);
+
+  rig.holder.updateMatrixWorld(true);
+  const finalBox = new THREE.Box3().setFromObject(wrap);
+  // finalBox is already in rig.holder space (scaled by rig.gun.scale) — do not double-scale!
+  rig.muzzleZ = finalBox.min.z;
+  rig.muzzleY = finalBox.min.y + (finalBox.max.y - finalBox.min.y) * Math.min(0.86, spec.barrelYFrac + 0.08);
+  const sightY = spec.aimYOffset ?? (finalBox.max.y * 0.85);
+  rig.aimPos.set(0, -sightY, spec.aimZ ?? rig.aimPos.z);
 }
 
 /** 0. Slot 1: Equippable M9 Tactical Combat Knife held in reverse/forward tactical combat grip. */
