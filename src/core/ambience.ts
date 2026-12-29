@@ -13,6 +13,8 @@ export class Ambience {
   private wind: { g: GainNode; f: BiquadFilterNode }; private sea: { g: GainNode; p: StereoPannerNode };
   private hums: { g: GainNode; p: StereoPannerNode; at: V }[] = [];
   private t = 0; private nextGull = 6; private nextHorn = 40 + Math.random() * 40; private nextRadio = 8; private gust = 0; private gustTarget = 0; private wave = 0;
+  private shoreTmp: V = { x: 0, y: 0, z: 0 };
+  private placeTmp = { vol: 0, pan: 0 };
   constructor(private src: AmbienceSources) {
     const c = this.ctx; this.noise = c.createBuffer(1, c.sampleRate * 3, c.sampleRate); const d = this.noise.getChannelData(0);
     let b = 0; for (let i = 0; i < d.length; i++) { b = 0.985 * b + 0.15 * (Math.random() * 2 - 1); d[i] = b; } // brownish noise: deeper, less hiss
@@ -26,11 +28,14 @@ export class Ambience {
     }
   }
   private place(at: V, range: number) {
-    const l = audio.listener; if (!l) return { vol: 0, pan: 0 };
+    const l = audio.listener;
+    if (!l) { this.placeTmp.vol = 0; this.placeTmp.pan = 0; return this.placeTmp; }
     const dx = at.x - l.pos.x, dz = at.z - l.pos.z, d = Math.hypot(dx, dz);
-    return { vol: d > range ? 0 : Math.pow(1 - d / range, 1.5), pan: d > 0.5 ? ((dx * Math.cos(l.yaw) - dz * Math.sin(l.yaw)) / d) * 0.85 : 0 };
+    this.placeTmp.vol = d > range ? 0 : Math.pow(1 - d / range, 1.5);
+    this.placeTmp.pan = d > 0.5 ? ((dx * Math.cos(l.yaw) - dz * Math.sin(l.yaw)) / d) * 0.85 : 0;
+    return this.placeTmp;
   }
-  /** Call every frame. */
+  /** Call every frame (zero heap allocations on steady frames). */
   update(dt: number) {
     const c = this.ctx, now = c.currentTime, l = audio.listener; if (!l) return; this.t += dt;
     // wind: slow random gusts, stronger up high
@@ -40,9 +45,13 @@ export class Ambience {
     this.wind.g.gain.setTargetAtTime(0.035 + this.gust * 0.05 + high * 0.06, now, 0.3); this.wind.f.frequency.setTargetAtTime(320 + this.gust * 380 + high * 200, now, 0.4);
     // sea: a swell every ~7 s, louder near the shore, coming from the south
     this.wave += dt; const swell = 0.45 + 0.55 * Math.pow(Math.sin(Math.min(1, (this.wave % 7.5) / 7.5) * Math.PI), 2);
-    const shore = { x: l.pos.x, y: 0, z: this.src.coastZ + 6 }, sp = this.place(shore, 170);
+    this.shoreTmp.x = l.pos.x; this.shoreTmp.z = this.src.coastZ + 6;
+    const sp = this.place(this.shoreTmp, 170);
     this.sea.g.gain.setTargetAtTime(sp.vol * 0.16 * swell, now, 0.5); this.sea.p.pan.setTargetAtTime(sp.pan, now, 0.3);
-    for (const h of this.hums) { const p = this.place(h.at, 26); h.g.gain.setTargetAtTime(p.vol * 0.05, now, 0.3); h.p.pan.setTargetAtTime(p.pan, now, 0.3); }
+    for (let i = 0; i < this.hums.length; i++) {
+      const h = this.hums[i], p = this.place(h.at, 26);
+      h.g.gain.setTargetAtTime(p.vol * 0.05, now, 0.3); h.p.pan.setTargetAtTime(p.pan, now, 0.3);
+    }
     // one-shots
     if ((this.nextGull -= dt) <= 0) { this.nextGull = 7 + Math.random() * 14; this.gull({ x: l.pos.x + (Math.random() - 0.5) * 120, y: 20, z: this.src.coastZ + 10 + Math.random() * 40 }); }
     if ((this.nextHorn -= dt) <= 0) { this.nextHorn = 80 + Math.random() * 70; this.horn(); }

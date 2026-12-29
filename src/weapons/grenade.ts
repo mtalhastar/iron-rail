@@ -2,17 +2,22 @@ import * as THREE from 'three';
 import { RAPIER } from '../core/physics';
 
 export const THROW_SPEED = 16;
-/** Simulates a grenade path with bouncing; used both for the arc preview and the real throw. */
-export function stepGrenade(world: RAPIER.World, p: THREE.Vector3, v: THREE.Vector3, dt: number, bounced?: () => void) {
+const DIR = new THREE.Vector3(), NORM = new THREE.Vector3();
+const RAY = { origin: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: -1, z: 0 } };
+
+/** Simulates a projectile path with bouncing (zero allocations per step); used for grenades, arc preview, and distraction throws. */
+export function stepGrenade(world: RAPIER.World, p: THREE.Vector3, v: THREE.Vector3, dt: number, bounced?: () => void, bounceRest = 0.45) {
   v.y -= 9.81 * dt;
-  const dist = v.length() * dt; if (dist < 1e-6) return;
-  const dir = v.clone().normalize();
-  const hit = world.castRayAndGetNormal(new RAPIER.Ray(p, dir), dist + 0.1, true);
+  const speed = v.length(), dist = speed * dt; if (dist < 1e-6) return;
+  DIR.copy(v).divideScalar(speed);
+  RAY.origin.x = p.x; RAY.origin.y = p.y; RAY.origin.z = p.z;
+  RAY.dir.x = DIR.x; RAY.dir.y = DIR.y; RAY.dir.z = DIR.z;
+  const hit = world.castRayAndGetNormal(RAY as RAPIER.Ray, dist + 0.08, true);
   if (hit) {
-    const n = new THREE.Vector3(hit.normal.x, hit.normal.y, hit.normal.z);
-    p.addScaledVector(dir, Math.max(0, hit.timeOfImpact - 0.1));
-    v.reflect(n).multiplyScalar(0.45);
-    if (n.y > 0.7 && Math.abs(v.y) < 1) v.y = 0, v.x *= 0.9, v.z *= 0.9;
+    NORM.set(hit.normal.x, hit.normal.y, hit.normal.z);
+    p.addScaledVector(DIR, Math.max(0, hit.timeOfImpact - 0.08));
+    v.reflect(NORM).multiplyScalar(bounceRest);
+    if (NORM.y > 0.7 && Math.abs(v.y) < 1) { v.y = 0; v.x *= 0.85; v.z *= 0.85; }
     bounced?.();
-  } else p.addScaledVector(dir, dist);
+  } else p.addScaledVector(DIR, dist);
 }

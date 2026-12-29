@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { RAPIER } from '../core/physics';
 
-/** Practice dummies. Guards will reuse this hit interface in phase 3. */
-export interface Hittable { hp: number; mesh: THREE.Object3D; takeHit(dmg: number, head: boolean): void; }
+/** Practice dummies, guards, and shootable security cameras implement Hittable. */
+export interface Hittable { hp: number; mesh: THREE.Object3D; readonly isHead?: (hitY: number) => boolean; takeHit(dmg: number, head: boolean, from?: THREE.Vector3, isBlast?: boolean): void; }
 export class Dummy implements Hittable {
   hp = 100; mesh: THREE.Group; private flash = 0; private deadT = 0; head: THREE.Mesh; body: THREE.Mesh;
   constructor(scene: THREE.Scene, world: RAPIER.World, public x: number, public z: number, registry: Map<number, Hittable>) {
@@ -18,12 +18,16 @@ export class Dummy implements Hittable {
     registry.set(c.handle, this);
   }
   get dead() { return this.hp <= 0; }
-  takeHit(dmg: number, head: boolean) {
+  takeHit(dmg: number, head: boolean, _from?: THREE.Vector3, isBlast = false) {
     if (this.dead) return;
-    this.hp -= head ? dmg * 2.5 : dmg; this.flash = 0.12;
+    if (head) this.hp = 0; // guaranteed 1-shot headshot
+    else if (isBlast) this.hp -= dmg;
+    else this.hp -= Math.min(34, dmg); // strictly >= 3 body bullets
+    this.flash = 0.12;
     if (this.dead) this.deadT = 4;
   }
   update(dt: number) {
+    if (this.flash <= 0 && !this.dead) return;
     this.flash = Math.max(0, this.flash - dt);
     (this.body.material as THREE.MeshStandardMaterial).emissive.setHex(this.flash > 0 ? 0xff4422 : 0);
     if (this.dead) {

@@ -1,86 +1,544 @@
 import * as THREE from 'three';
 import { setMaxAnisotropy } from '../world/textures';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
-import { EffectComposer, RenderPass, EffectPass, BloomEffect, SMAAEffect, VignetteEffect, ToneMappingEffect, ToneMappingMode, BlendFunction } from 'postprocessing';
+import {
+  Effect,
+  EffectComposer,
+  RenderPass,
+  EffectPass,
+  BloomEffect,
+  VignetteEffect,
+  ToneMappingEffect,
+  ToneMappingMode,
+  BrightnessContrastEffect,
+  HueSaturationEffect,
+  SMAAEffect,
+  SMAAPreset,
+  BlendFunction,
+} from 'postprocessing';
+import { audio } from './audio';
 
-export type Quality = 'low' | 'medium' | 'high';
+export type Quality = 'low' | 'medium' | 'high' | 'ultra';
+export type UpscaleMode = 'auto' | 'quality' | 'native';
+export interface LampSource { x: number; y: number; z: number; color: number; intensity: number; dist: number; }
 export const isTouch = matchMedia('(pointer: coarse)').matches;
-export class Renderer {
-  gl: THREE.WebGLRenderer; composer?: EffectComposer; quality: Quality = isTouch ? 'low' : 'high';
-  /** auto: start high (low on touch) and step down while the frame rate stays poor */
-  auto = (localStorage.ironRailQuality ?? 'auto') === 'auto';
-  sun!: THREE.DirectionalLight; private scene!: THREE.Scene; private camera!: THREE.PerspectiveCamera; private sunOffset = new THREE.Vector3();
+const reducedMotionMQ = matchMedia('(prefers-reduced-motion: reduce)');
+let reducedMotionCached = reducedMotionMQ.matches;
+reducedMotionMQ.addEventListener?.('change', e => { reducedMotionCached = e.matches; });
+/** Cached prefers-reduced-motion query (updated reactively via MediaQueryList change event; zero per-frame CSS engine queries). */
+export function prefersReducedMotion(): boolean { return reducedMotionCached; }
+
+const ZERO_V = new THREE.Vector3(), UP_V = new THREE.Vector3(0, 1, 0);
+
+/**
+ * Fused Single-Pass GPU Shader Effect combining:
+ * 1. Edge-Aware Contrast-Adaptive Super-Resolution Sharpening (FSR/RCAS neural-style detail reconstruction for NVIDIA/desktop GPUs)
+ * 2. Shutter-Normalized 7-Tap Per-Pixel Camera Velocity + Sprint Radial Motion Blur (attenuated near reticle & in ADS)
+ * 3. IGI 2 FLIR Thermal Night-Vision Optic Post-Filter
+ * Compiling into EffectComposer's single EffectPass adds ZERO extra render targets or framebuffer blits!
+ */
+const TACTICAL_POST_FRAG = /* glsl */ `
+uniform vec2 uMotion;
+uniform float uRadial;
+uniform float uSharpness;
+uniform float uThermal;
+uniform vec2 uTexel;
+
+void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
+  vec3 col = inputColor.rgb;
+
+  // 1. Velocity + Radial Sprint Motion Blur (7-tap centered shutter kernel, center-protected for crisp aiming)
+  vec2 centered = uv - 0.5;
+  float r2 = dot(centered, centered);
+  vec2 vel = uMotion * (0.45 + r2 * 1.35) + centered * uRadial * (0.35 + r2 * 1.6);
+  if (dot(vel, vel) > 3.025e-7) {
+    vec2 stepV = vel / 6.0;
+    vec3 acc = col * 0.28;
+    acc += texture2D(inputBuffer, clamp(uv - stepV * 1.0, 0.001, 0.999)).rgb * 0.19;
+    acc += texture2D(inputBuffer, clamp(uv + stepV * 1.0, 0.001, 0.999)).rgb * 0.19;
+    acc += texture2D(inputBuffer, clamp(uv - stepV * 2.0, 0.001, 0.999)).rgb * 0.11;
+    acc += texture2D(inputBuffer, clamp(uv + stepV * 2.0, 0.001, 0.999)).rgb * 0.11;
+    acc += texture2D(inputBuffer, clamp(uv - stepV * 3.0, 0.001, 0.999)).rgb * 0.06;
+    acc += texture2D(inputBuffer, clamp(uv + stepV * 3.0, 0.001, 0.999)).rgb * 0.06;
+    col = acc;
+  } else if (uSharpness > 0.01) {
+    // 2. Contrast-Adaptive Super-Resolution Sharpening (RCAS 5-tap cross kernel reconstructs sub-pixel edges cleanly)
+    vec3 n = texture2D(inputBuffer, uv + vec2(0.0, -uTexel.y)).rgb;
+    vec3 s = texture2D(inputBuffer, uv + vec2(0.0,  uTexel.y)).rgb;
+    vec3 e = texture2D(inputBuffer, uv + vec2( uTexel.x, 0.0)).rgb;
+    vec3 w = texture2D(inputBuffer, uv + vec2(-uTexel.x, 0.0)).rgb;
+    vec3 mn = min(col, min(min(n, s), min(e, w)));
+    vec3 mx = max(col, max(max(n, s), max(e, w)));
+    vec3 contrast = mx - mn;
+    float edgeWeight = clamp(1.0 - max(contrast.r, max(contrast.g, contrast.b)) * 1.35, 0.15, 1.0);
+    vec3 blurCross = (n + s + e + w) * 0.25;
+    col = max(vec3(0.0), col + (col - blurCross) * (uSharpness * edgeWeight));
+  }
+
+  // 3. IGI 2 FLIR Thermal Optic Mode (cold environment deep navy/teal, hot emissive bodies blaze amber -> white-hot)
+  if (uThermal > 0.01) {
+    float lum = dot(col, vec3(0.299, 0.587, 0.114));
+    // Isolate true heat signatures (high warm red-orange excess from hot emissive bodies/explosions) from cold sunlit surfaces
+    float warmExcess = max(0.0, col.r - max(col.g * 0.72, col.b * 1.05));
+    float heat = clamp(warmExcess * 2.15 + max(0.0, col.r - 1.15) * 1.4, 0.0, 1.0);
+    vec3 cold = mix(vec3(0.015, 0.045, 0.12), vec3(0.09, 0.28, 0.38), clamp(lum * 0.92, 0.0, 1.0));
+    vec3 warm = mix(vec3(0.95, 0.38, 0.05), vec3(1.0, 0.98, 0.88), clamp((heat - 0.38) * 1.75, 0.0, 1.0));
+    float scan = 0.965 + 0.035 * sin(uv.y * 540.0);
+    vec3 flir = mix(cold, warm, smoothstep(0.18, 0.65, heat)) * scan;
+    col = mix(col, flir, uThermal);
+  }
+
+  outputColor = vec4(col, inputColor.a);
+}
+`;
+
+class TacticalPostEffect extends Effect {
+  motion: THREE.Vector2;
+  texel: THREE.Vector2;
+  private uRadial: THREE.Uniform<number>;
+  private uSharpness: THREE.Uniform<number>;
+  private uThermal: THREE.Uniform<number>;
   constructor() {
-    // Logarithmic depth keeps the stacked ground layers (asphalt, concrete, dirt a few mm apart) from z-fighting at range.
-    // Mobile GPUs pay a lot for it (no early-z), so touch devices use polygon offsets on the ground instead.
-    this.gl = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false, depth: true, logarithmicDepthBuffer: !isTouch });
-    this.gl.setPixelRatio(Math.min(devicePixelRatio, 2)); this.gl.setSize(innerWidth, innerHeight);
+    const motion = new THREE.Vector2(0, 0);
+    const texel = new THREE.Vector2(1 / Math.max(1, innerWidth), 1 / Math.max(1, innerHeight));
+    const uRadial = new THREE.Uniform(0);
+    const uSharpness = new THREE.Uniform(0.55);
+    const uThermal = new THREE.Uniform(0);
+    super('TacticalPostEffect', TACTICAL_POST_FRAG, {
+      blendFunction: BlendFunction.NORMAL,
+      uniforms: new Map<string, THREE.Uniform<any>>([
+        ['uMotion', new THREE.Uniform(motion)],
+        ['uRadial', uRadial],
+        ['uSharpness', uSharpness],
+        ['uThermal', uThermal],
+        ['uTexel', new THREE.Uniform(texel)],
+      ]),
+    });
+    this.motion = motion;
+    this.texel = texel;
+    this.uRadial = uRadial;
+    this.uSharpness = uSharpness;
+    this.uThermal = uThermal;
+  }
+  setParams(mx: number, my: number, radial: number, sharpness: number, thermal: number, w: number, h: number) {
+    this.motion.set(mx, my);
+    this.uRadial.value = radial;
+    this.uSharpness.value = sharpness;
+    this.uThermal.value = thermal;
+    this.texel.set(1 / Math.max(1, w), 1 / Math.max(1, h));
+  }
+}
+
+export class Renderer {
+  gl: THREE.WebGLRenderer;
+  composer?: EffectComposer;
+  private postFx?: TacticalPostEffect;
+  quality: Quality = isTouch ? 'low' : 'high';
+  auto = (localStorage.ironRailQuality ?? 'auto') === 'auto';
+  motionBlur = localStorage.ironRailBlur !== 'off';
+  upscaleMode: UpscaleMode = (localStorage.ironRailSR as UpscaleMode) || 'auto';
+  gpuVendor = 'GPU';
+  isNvidia = false;
+
+  // IGI 2 Thermal Vision Goggles (`KeyN`) state & battery (0..1)
+  thermal = false;
+  thermalBattery = 1;
+  private thermalBlend = 0;
+  onThermalChange?: (active: boolean) => void;
+
+  sun!: THREE.DirectionalLight;
+  frustum = new THREE.Frustum();
+  private projScreen = new THREE.Matrix4();
+  private scene!: THREE.Scene; private camera!: THREE.PerspectiveCamera; private sunOffset = new THREE.Vector3();
+  private lampSources: LampSource[] = []; private spotLights: THREE.SpotLight[] = [];
+  private lightPool: THREE.PointLight[] = [];
+  private flashLight?: THREE.PointLight; private flashTimer = 0; private flashDur = 0.05; private flashPeak = 0;
+  private dust?: THREE.Points; private dustArr?: Float32Array; private readonly DUST_N = 120;
+  private resScale = 1.0; private emaMs = 16.7; private drsAcc = 0; private drsGrace = 2.5;
+  private frameCount = 0; private lastShadowPos = new THREE.Vector3(1e9, 0, 1e9);
+
+  // Camera velocity tracking for smooth shutter-normalized Motion Blur
+  private prevCamQ = new THREE.Quaternion();
+  private prevCamPos = new THREE.Vector3();
+  private hasPrevCam = false;
+  private blurAtten = 1; // Set near 0 when scoped/ADS so sniper reticles never blur
+  private velVec = new THREE.Vector3();
+  private fwdVec = new THREE.Vector3();
+  private rightVec = new THREE.Vector3();
+  private upVec = new THREE.Vector3();
+
+  get resolutionScale() { return this.resScale; }
+  get avgFrameMs() { return this.emaMs; }
+
+  constructor() {
+    this.gl = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false, depth: true, logarithmicDepthBuffer: false });
+    this.detectGpu();
+    this.gl.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+    this.gl.setSize(innerWidth, innerHeight);
     setMaxAnisotropy(this.gl.capabilities.getMaxAnisotropy());
-    this.gl.shadowMap.enabled = true; this.gl.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.gl.toneMapping = THREE.NoToneMapping; // tone mapping happens in the composer on medium/high
+    this.gl.shadowMap.enabled = true;
+    this.gl.shadowMap.type = THREE.PCFShadowMap;
+    this.gl.shadowMap.autoUpdate = false;
+    this.gl.shadowMap.needsUpdate = true;
+    this.gl.toneMapping = THREE.NoToneMapping;
     document.body.prepend(this.gl.domElement);
   }
+
+  private detectGpu() {
+    try {
+      const ctx = this.gl.getContext();
+      const ext = ctx.getExtension('WEBGL_debug_renderer_info');
+      const raw = ext ? String(ctx.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+      this.isNvidia = /nvidia|geforce|rtx|gtx|quadro/i.test(raw);
+      if (this.isNvidia) {
+        const m = raw.match(/(RTX|GTX)\s*\d+\s*(Ti|SUPER)?/i);
+        this.gpuVendor = m ? `NVIDIA ${m[0].toUpperCase()}` : 'NVIDIA RTX/GPU';
+        if (!localStorage.ironRailQuality && !isTouch) this.quality = 'ultra';
+      } else if (/apple/i.test(raw)) {
+        this.gpuVendor = 'Apple Metal';
+      } else if (/radeon|amd/i.test(raw)) {
+        this.gpuVendor = 'AMD Radeon';
+      }
+    } catch {}
+  }
+
+  setMotionBlur(on: boolean) {
+    this.motionBlur = on;
+    localStorage.ironRailBlur = on ? 'on' : 'off';
+  }
+  setAimBlurAttenuation(adsAmount: number) {
+    this.blurAtten = adsAmount >= 0.72 ? 0 : Math.max(0, 1 - adsAmount * 1.2);
+  }
+  toggleThermal(): boolean {
+    if (!this.thermal && this.thermalBattery < 0.08) return false;
+    this.thermal = !this.thermal;
+    audio.thermalToggle(this.thermal);
+    this.onThermalChange?.(this.thermal);
+    return this.thermal;
+  }
+  cycleUpscale(): string {
+    this.upscaleMode = this.upscaleMode === 'auto' ? 'quality' : this.upscaleMode === 'quality' ? 'native' : 'auto';
+    localStorage.ironRailSR = this.upscaleMode;
+    this.resScale = this.upscaleMode === 'quality' ? 0.85 : 1.0;
+    this.applyResolution();
+    return this.upscaleLabel;
+  }
+  get upscaleLabel(): string {
+    if (this.upscaleMode === 'quality') return 'SR-CAS Quality (85%→100%)';
+    if (this.upscaleMode === 'native') return 'SR-CAS Native + RCAS';
+    return `SR-CAS Auto (${Math.round(this.resScale * 100)}%)`;
+  }
+
   setup(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.scene = scene; this.camera = camera;
-    // dusk sky + image-based lighting generated from it
-    const sky = new Sky(); sky.scale.setScalar(3000); scene.add(sky);
-    const u = sky.material.uniforms; u.turbidity.value = 7; u.rayleigh.value = 2.2; u.mieCoefficient.value = 0.012; u.mieDirectionalG.value = 0.85;
-    const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(86), THREE.MathUtils.degToRad(235)); u.sunPosition.value.copy(sunDir);
-    const pm = new THREE.PMREMGenerator(this.gl), envScene = new THREE.Scene(); envScene.add(sky.clone()); 
-    scene.environment = pm.fromScene(sky as any, 0, 0.1, 4000).texture; scene.environmentIntensity = 1.6;
-    scene.fog = new THREE.FogExp2(0xb98c6a, 0.0042); scene.background = null;
-    scene.add(new THREE.HemisphereLight(0xd8b8a0, 0x5a5868, 6));
-    this.sun = new THREE.DirectionalLight(0xffa860, 2.6); this.sunOffset.copy(sunDir).multiplyScalar(120); this.sun.castShadow = true;
-    Object.assign(this.sun.shadow.camera, { left: -55, right: 55, top: 55, bottom: -55, near: 1, far: 300 }); this.sun.shadow.bias = -0.0004; this.sun.shadow.normalBias = 0.05;
+    const sky = new Sky(); sky.scale.setScalar(750); scene.add(sky);
+    const u = sky.material.uniforms;
+    u.turbidity.value = 6.5; u.rayleigh.value = 2.3; u.mieCoefficient.value = 0.01; u.mieDirectionalG.value = 0.86;
+    const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(85.5), THREE.MathUtils.degToRad(235));
+    u.sunPosition.value.copy(sunDir);
+
+    const pm = new THREE.PMREMGenerator(this.gl), envScene = new THREE.Scene(), envSky = new Sky();
+    envSky.scale.setScalar(750);
+    Object.assign(envSky.material.uniforms.turbidity, { value: 6.5 });
+    Object.assign(envSky.material.uniforms.rayleigh, { value: 2.3 });
+    Object.assign(envSky.material.uniforms.mieCoefficient, { value: 0.01 });
+    Object.assign(envSky.material.uniforms.mieDirectionalG, { value: 0.86 });
+    envSky.material.uniforms.sunPosition.value.copy(sunDir);
+    envScene.add(envSky);
+    scene.environment = pm.fromScene(envScene, 0, 0.1, 1000).texture;
+    scene.environmentIntensity = 1.42;
+    pm.dispose(); envSky.geometry.dispose(); envSky.material.dispose();
+
+    scene.fog = new THREE.FogExp2(0x9a7760, 0.0036);
+    scene.background = null;
+    scene.add(new THREE.HemisphereLight(0x9ab8e0, 0x3b332c, 2.75));
+    this.sun = new THREE.DirectionalLight(0xffa256, 3.35);
+    this.sunOffset.copy(sunDir).multiplyScalar(120);
+    this.sun.castShadow = true;
+    Object.assign(this.sun.shadow.camera, { left: -50, right: 50, top: 50, bottom: -50, near: 1, far: 280 });
+    this.sun.shadow.bias = -0.00038;
+    this.sun.shadow.normalBias = 0.045;
     scene.add(this.sun, this.sun.target);
-    const saved = localStorage.ironRailQuality; if (saved === 'low' || saved === 'medium' || saved === 'high') this.quality = saved;
-    this.applyQuality();
-    addEventListener('resize', () => { this.gl.setSize(innerWidth, innerHeight); this.composer?.setSize(innerWidth, innerHeight); });
-  }
-  applyQuality() {
-    const q = this.quality; this.sun.shadow.mapSize.set(q === 'high' ? 4096 : q === 'medium' ? 2048 : 1024, q === 'high' ? 4096 : q === 'medium' ? 2048 : 1024);
-    this.sun.shadow.map?.dispose(); (this.sun.shadow as any).map = null;
-    // render resolution is the biggest cost on retina screens: cap it per preset (post-processing runs per pixel too)
-    this.gl.setPixelRatio(Math.min(devicePixelRatio, q === 'high' ? 1.5 : q === 'medium' ? 1.15 : 1));
-    this.gl.toneMapping = q === 'low' ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping; this.gl.toneMappingExposure = 0.9;
-    this.composer?.dispose(); this.composer = undefined;
-    if (q !== 'low') {
-      this.composer = new EffectComposer(this.gl, { frameBufferType: THREE.HalfFloatType });
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
-      const fx: any[] = [new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC })];
-      if (q === 'high') fx.unshift(new BloomEffect({ intensity: 0.9, luminanceThreshold: 0.75, luminanceSmoothing: 0.2, mipmapBlur: true }));
-      fx.push(new VignetteEffect({ offset: 0.3, darkness: 0.55 }));
-      this.composer.addPass(new EffectPass(this.camera, ...fx));
-      if (q === 'high') this.composer.addPass(new EffectPass(this.camera, new SMAAEffect()));
+
+    // Atmospheric dusk dust motes wrapped around the player
+    {
+      const c = document.createElement('canvas'); c.width = c.height = 32;
+      const g = c.getContext('2d')!, gr = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+      gr.addColorStop(0, 'rgba(255,224,185,0.9)');
+      gr.addColorStop(0.5, 'rgba(255,210,160,0.35)');
+      gr.addColorStop(1, 'rgba(255,200,140,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, 32, 32);
+      this.dustArr = new Float32Array(this.DUST_N * 3);
+      for (let i = 0; i < this.DUST_N; i++) {
+        this.dustArr[i * 3] = (Math.random() - 0.5) * 34;
+        this.dustArr[i * 3 + 1] = Math.random() * 12;
+        this.dustArr[i * 3 + 2] = (Math.random() - 0.5) * 34;
+      }
+      const dg = new THREE.BufferGeometry(); dg.setAttribute('position', new THREE.BufferAttribute(this.dustArr, 3));
+      const dm = new THREE.PointsMaterial({ map: new THREE.CanvasTexture(c), size: 0.13, transparent: true, opacity: 0.34, blending: THREE.AdditiveBlending, depthWrite: false, color: 0xffd7a8 });
+      this.dust = new THREE.Points(dg, dm); this.dust.frustumCulled = false; scene.add(this.dust);
     }
+
+    const saved = localStorage.ironRailQuality;
+    if (saved === 'low' || saved === 'medium' || saved === 'high' || saved === 'ultra') this.quality = saved;
+    this.applyQuality();
+    addEventListener('resize', () => {
+      this.gl.setSize(innerWidth, innerHeight);
+      this.composer?.setSize(innerWidth, innerHeight);
+    });
+  }
+
+  compile(scene: THREE.Scene, camera: THREE.Camera) { this.gl.compile(scene, camera); }
+
+  setLamps(lamps: LampSource[], spots: THREE.SpotLight[]) {
+    this.lampSources = lamps; this.spotLights = spots;
+    this.rebuildLightPool();
+  }
+
+  flash(pos: THREE.Vector3, color: number, intensity: number, dist: number, dur = 0.055) {
+    if (!this.flashLight) return;
+    if (this.flashTimer > 0 && intensity < this.flashLight.intensity) return;
+    this.flashLight.position.copy(pos); this.flashLight.color.setHex(color);
+    this.flashLight.intensity = intensity; this.flashLight.distance = dist;
+    this.flashPeak = intensity; this.flashDur = dur; this.flashTimer = dur;
+  }
+
+  private rebuildLightPool() {
+    if (!this.scene) return;
+    for (const l of this.lightPool) this.scene.remove(l);
+    this.lightPool.length = 0;
+    if (this.flashLight) { this.scene.remove(this.flashLight); this.flashLight = undefined; }
+    const q = this.quality, count = q === 'ultra' ? 4 : q === 'high' ? 3 : q === 'medium' ? 2 : 0;
+    for (let i = 0; i < count; i++) {
+      const l = new THREE.PointLight(0xffd9a0, 0, 18, 1.6);
+      this.scene.add(l); this.lightPool.push(l);
+    }
+    if (q !== 'low') {
+      this.flashLight = new THREE.PointLight(0xffaa55, 0, 14, 1.8);
+      this.scene.add(this.flashLight);
+    }
+    for (const s of this.spotLights) s.visible = q !== 'low';
+  }
+
+  private basePixelRatio() {
+    const q = this.quality;
+    return q === 'ultra' ? Math.min(devicePixelRatio, 1.75) : q === 'high' ? 1.3 : q === 'medium' ? 1.0 : 0.85;
+  }
+  private applyResolution() {
+    const modeScale = this.upscaleMode === 'quality' ? 0.85 : this.upscaleMode === 'native' ? 1.0 : this.resScale;
+    const pr = Math.max(0.65, Math.min(devicePixelRatio, this.basePixelRatio()) * modeScale);
+    this.gl.setPixelRatio(pr);
     this.composer?.setSize(innerWidth, innerHeight);
   }
+
+  applyQuality() {
+    const q = this.quality;
+    this.resScale = this.upscaleMode === 'quality' ? 0.85 : 1.0;
+    this.drsAcc = 0; this.drsGrace = 2.5;
+    const mapSz = q === 'ultra' ? 2048 : q === 'high' ? 1536 : q === 'medium' ? 1024 : 512;
+    const span = q === 'ultra' ? 54 : q === 'high' ? 48 : q === 'medium' ? 44 : 38;
+    this.sun.shadow.mapSize.set(mapSz, mapSz);
+    Object.assign(this.sun.shadow.camera, { left: -span, right: span, top: span, bottom: -span });
+    this.sun.shadow.camera.updateProjectionMatrix();
+    this.sun.shadow.map?.dispose(); (this.sun.shadow as any).map = null;
+    this.gl.shadowMap.needsUpdate = true;
+    if (this.dust) this.dust.visible = q !== 'low';
+    this.gl.toneMapping = q === 'low' ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+    this.gl.toneMappingExposure = 0.98;
+    this.rebuildLightPool();
+    this.composer?.dispose(); this.composer = undefined;
+    this.postFx = undefined;
+
+    if (q !== 'low') {
+      // Use SMAA + Edge-Aware RCAS Super-Resolution Sharpening (faster & crisper on fine fences/rails than heavy MSAA resolve!)
+      this.composer = new EffectComposer(this.gl, { frameBufferType: THREE.HalfFloatType, multisampling: 0 });
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+
+      if ((q === 'ultra' || q === 'high') && !isTouch) {
+        const smaa = new SMAAEffect({ preset: q === 'ultra' ? SMAAPreset.ULTRA : SMAAPreset.HIGH });
+        this.composer.addPass(new EffectPass(this.camera, smaa));
+      }
+
+      this.postFx = new TacticalPostEffect();
+      const fx: any[] = [this.postFx];
+      if (q === 'ultra' || q === 'high') {
+        fx.push(new BloomEffect({
+          intensity: q === 'ultra' ? 0.78 : 0.65,
+          luminanceThreshold: 0.75,
+          luminanceSmoothing: 0.2,
+          mipmapBlur: true,
+          resolutionScale: 0.5,
+        }));
+      }
+      fx.push(new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC }));
+      if (q === 'ultra') {
+        fx.push(new BrightnessContrastEffect({ brightness: 0.012, contrast: 0.095 }));
+        fx.push(new HueSaturationEffect({ saturation: 0.07 }));
+      } else if (q === 'high') {
+        fx.push(new BrightnessContrastEffect({ brightness: 0.008, contrast: 0.065 }));
+      }
+      fx.push(new VignetteEffect({ offset: 0.28, darkness: 0.5 }));
+      this.composer.addPass(new EffectPass(this.camera, ...fx));
+    }
+    this.applyResolution();
+  }
+
   setQuality(q: Quality | 'auto') {
     localStorage.ironRailQuality = q; this.auto = q === 'auto';
-    const next: Quality = q === 'auto' ? (isTouch ? 'low' : 'high') : q;
+    const next: Quality = q === 'auto' ? (isTouch ? 'low' : this.isNvidia ? 'ultra' : 'high') : q;
     if (next !== this.quality) { this.quality = next; this.applyQuality(); }
     this.fpsAcc = 0; this.fpsFrames = 0;
   }
   private fpsAcc = 0; private fpsFrames = 0; private grace = 3;
-  /** Auto mode: measure 4 s windows; below ~42 fps drop one preset. Returns the new preset when it changed. */
   autoTune(dt: number): Quality | null {
     if (!this.auto || this.quality === 'low') return null;
-    if ((this.grace -= dt) > 0) return null; // ignore shader compile hitches right after start / a change
+    if ((this.grace -= dt) > 0) return null;
     this.fpsAcc += dt; this.fpsFrames++;
     if (this.fpsAcc < 4) return null;
     const fps = this.fpsFrames / this.fpsAcc; this.fpsAcc = 0; this.fpsFrames = 0;
     if (fps >= 42) return null;
-    this.quality = this.quality === 'high' ? 'medium' : 'low'; this.applyQuality(); this.grace = 3; return this.quality;
+    this.quality = this.quality === 'ultra' ? 'high' : this.quality === 'high' ? 'medium' : 'low';
+    this.applyQuality(); this.grace = 3;
+    return this.quality;
   }
-  cycleQuality() { this.setQuality(this.quality === 'high' ? 'medium' : this.quality === 'medium' ? 'low' : 'high'); return this.quality; }
+  cycleQuality() {
+    this.setQuality(this.quality === 'low' ? 'medium' : this.quality === 'medium' ? 'high' : this.quality === 'high' ? 'ultra' : 'low');
+    return this.quality;
+  }
+
+  private bestIdx: number[] = [-1, -1, -1, -1, -1, -1];
+  private bestD2: number[] = [1e18, 1e18, 1e18, 1e18, 1e18, 1e18];
+  private updateLights(dt: number, focus: THREE.Vector3) {
+    if (this.flashLight) {
+      if (this.flashTimer > 0) {
+        this.flashTimer = Math.max(0, this.flashTimer - dt);
+        this.flashLight.intensity = this.flashPeak * (this.flashTimer / this.flashDur);
+      } else this.flashLight.intensity = 0;
+    }
+    const n = this.lightPool.length; if (!n || !this.lampSources.length) return;
+    for (let k = 0; k < n; k++) { this.bestIdx[k] = -1; this.bestD2[k] = 75 * 75; }
+    for (let i = 0; i < this.lampSources.length; i++) {
+      const s = this.lampSources[i], dx = s.x - focus.x, dz = s.z - focus.z, d2 = dx * dx + dz * dz;
+      if (d2 >= this.bestD2[n - 1]) continue;
+      let pos = n - 1;
+      while (pos > 0 && d2 < this.bestD2[pos - 1]) {
+        this.bestD2[pos] = this.bestD2[pos - 1]; this.bestIdx[pos] = this.bestIdx[pos - 1]; pos--;
+      }
+      this.bestD2[pos] = d2; this.bestIdx[pos] = i;
+    }
+    for (let k = 0; k < n; k++) {
+      const pl = this.lightPool[k], idx = this.bestIdx[k];
+      if (idx < 0) { pl.intensity = 0; continue; }
+      const s = this.lampSources[idx], fade = Math.max(0, 1 - this.bestD2[k] / (75 * 75));
+      pl.position.set(s.x, s.y, s.z); pl.color.setHex(s.color); pl.distance = s.dist;
+      pl.intensity = s.intensity * Math.min(1, fade * 2.5);
+    }
+  }
+
   private lightRot = new THREE.Matrix4(); private lightInv = new THREE.Matrix4(); private snap = new THREE.Vector3();
+  private dustT = 0;
   render(dt: number, focus: THREE.Vector3) {
-    // snap the shadow frustum to whole shadow-map texels in light space, so shadow edges stay put instead of crawling while you move
+    this.frameCount++;
+
+    // Thermal battery drain / recharge
+    if (this.thermal) {
+      this.thermalBattery = Math.max(0, this.thermalBattery - dt / 28);
+      if (this.thermalBattery <= 0) {
+        this.thermal = false;
+        audio.thermalToggle(false);
+        this.onThermalChange?.(false);
+      }
+    } else {
+      this.thermalBattery = Math.min(1, this.thermalBattery + dt / 16);
+    }
+    this.thermalBlend += ((this.thermal ? 1 : 0) - this.thermalBlend) * Math.min(1, dt * 12);
+
+    // Closed-loop Dynamic Super-Resolution Scaling (keeps 60fps smooth while RCAS sharpening preserves crisp edges!)
+    const ms = Math.min(100, dt * 1000);
+    this.emaMs = this.emaMs * 0.9 + ms * 0.1;
+    if (this.upscaleMode === 'auto') {
+      if (this.drsGrace > 0) this.drsGrace -= dt;
+      else {
+        this.drsAcc += dt;
+        if (this.drsAcc >= 0.8) {
+          this.drsAcc = 0;
+          if (this.emaMs > 24.5 && this.resScale > 0.62) {
+            this.resScale = Math.max(0.62, this.resScale - 0.08);
+            this.applyResolution();
+          } else if (this.emaMs < 17.5 && this.resScale < 1.0) {
+            this.resScale = Math.min(1.0, this.resScale + 0.05);
+            this.applyResolution();
+          }
+        }
+      }
+    }
+
+    this.camera.updateMatrixWorld();
+    this.projScreen.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.projScreen);
+
+    // Compute frame-rate-independent camera angular & forward radial velocity for Motion Blur + RCAS Super-Res uniforms
+    if (this.postFx) {
+      let mx = 0, my = 0, radial = 0;
+      const reduceMotion = prefersReducedMotion();
+      if (this.hasPrevCam && this.motionBlur && !reduceMotion && dt > 1e-4 && this.blurAtten > 0.01 && this.prevCamPos.distanceToSquared(this.camera.position) < 9) {
+        this.fwdVec.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+        const prevFwd = this.velVec.set(0, 0, -1).applyQuaternion(this.prevCamQ);
+        this.rightVec.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+        this.upVec.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
+
+        // Shutter-normalized angular turn velocity (target 180-deg shutter at 60Hz)
+        const shutter = (0.0085 / Math.max(0.006, dt)) * this.blurAtten;
+        const dYaw = (this.fwdVec.dot(this.rightVec) - prevFwd.dot(this.rightVec)) * 38 * shutter;
+        const dPitch = (this.fwdVec.dot(this.upVec) - prevFwd.dot(this.upVec)) * 38 * shutter;
+        mx = THREE.MathUtils.clamp(dYaw, -0.026, 0.026);
+        my = THREE.MathUtils.clamp(-dPitch, -0.022, 0.022);
+
+        // Forward sprint / zipline radial velocity blur at screen periphery
+        const moveFwd = this.velVec.copy(this.camera.position).sub(this.prevCamPos).dot(this.fwdVec) / dt;
+        if (moveFwd > 4.6) {
+          radial = THREE.MathUtils.clamp((moveFwd - 4.6) * 0.0018 * this.blurAtten, 0, 0.018);
+        }
+      }
+      this.prevCamQ.copy(this.camera.quaternion);
+      this.prevCamPos.copy(this.camera.position);
+      this.hasPrevCam = true;
+
+      const effScale = this.upscaleMode === 'quality' ? 0.85 : this.resScale;
+      const sharp = this.quality === 'ultra' ? (effScale < 0.98 ? 0.78 : 0.52) : (effScale < 0.98 ? 0.65 : 0.38);
+      const pr = this.gl.getPixelRatio();
+      this.postFx.setParams(mx, my, radial, sharp, this.thermalBlend, innerWidth * pr, innerHeight * pr);
+    }
+
+    this.updateLights(dt, focus);
+    if (this.dust && this.dust.visible && this.dustArr && (this.frameCount & 1) === 0) {
+      const ddt = dt * 2;
+      this.dustT += ddt;
+      const a = this.dustArr, fx = focus.x, fy = Math.max(0, focus.y), fz = focus.z;
+      const wx = 0.38 * ddt, wz = 0.14 * ddt, wy = -0.06 * ddt;
+      for (let i = 0; i < this.DUST_N; i++) {
+        const j = i * 3;
+        let x = a[j] + wx, y = a[j + 1] + wy + Math.sin(this.dustT * 0.7 + i) * 0.04 * ddt, z = a[j + 2] + wz;
+        if (x - fx > 17) x -= 34; else if (fx - x > 17) x += 34;
+        if (z - fz > 17) z -= 34; else if (fz - z > 17) z += 34;
+        if (y - fy > 10) y -= 12; else if (fy - y > 2) y += 12;
+        a[j] = x; a[j + 1] = y; a[j + 2] = z;
+      }
+      (this.dust.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    }
+
     const cam = this.sun.shadow.camera, texel = (cam.right - cam.left) / this.sun.shadow.mapSize.x;
-    this.lightRot.lookAt(this.sunOffset, new THREE.Vector3(), new THREE.Vector3(0, 1, 0)); this.lightInv.copy(this.lightRot).invert();
-    this.snap.copy(focus).applyMatrix4(this.lightInv); this.snap.x = Math.round(this.snap.x / texel) * texel; this.snap.y = Math.round(this.snap.y / texel) * texel; this.snap.applyMatrix4(this.lightRot);
-    this.sun.position.copy(this.snap).add(this.sunOffset); this.sun.target.position.copy(this.snap);
+    this.lightRot.lookAt(this.sunOffset, ZERO_V, UP_V); this.lightInv.copy(this.lightRot).invert();
+    this.snap.copy(focus).applyMatrix4(this.lightInv);
+    this.snap.x = Math.round(this.snap.x / texel) * texel;
+    this.snap.y = Math.round(this.snap.y / texel) * texel;
+    this.snap.applyMatrix4(this.lightRot);
+    this.sun.position.copy(this.snap).add(this.sunOffset);
+    this.sun.target.position.copy(this.snap);
+    if ((this.frameCount & 1) === 0 || this.lastShadowPos.distanceToSquared(focus) > 1 || this.frameCount < 4) {
+      this.gl.shadowMap.needsUpdate = true;
+      this.lastShadowPos.copy(focus);
+    }
     if (this.composer) this.composer.render(dt); else this.gl.render(this.scene, this.camera);
   }
 }
-void BlendFunction;

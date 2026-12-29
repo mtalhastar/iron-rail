@@ -21,7 +21,10 @@ export class Input {
     document.addEventListener('pointerlockchange', () => { if (this.touch) return; this.locked = document.pointerLockElement === el; if (!this.locked) this.buttons.clear(); });
   }
   lock() {
-    if (!this.touch) { this.el.requestPointerLock(); return; }
+    if (!this.touch) {
+      try { const p = this.el.requestPointerLock() as unknown as Promise<void> | undefined; p?.catch?.(() => {}); } catch {}
+      return;
+    }
     this.locked = true; document.documentElement.requestFullscreen?.().catch(() => {});
     (screen.orientation as any)?.lock?.('landscape').catch(() => {});
     document.dispatchEvent(new Event('pointerlockchange'));

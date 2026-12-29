@@ -1,7 +1,50 @@
 import * as THREE from 'three';
-/** Shadow zones: standing in one halves how fast guards notice you. Phase 4 derives these from the level JSON. */
+
+/** Shadow zones: standing in one halves how fast guards notice you. Spotlights and streetlamps expose you. */
+export interface ZoneEntry { box: THREE.Box3; indoor: boolean; }
 export const shadowZones: THREE.Box3[] = [];
-export function addShadowZone(x: number, z: number, w: number, d: number) {
-  shadowZones.push(new THREE.Box3(new THREE.Vector3(x - w / 2, -1, z - d / 2), new THREE.Vector3(x + w / 2, 5, z + d / 2)));
+const zoneEntries: ZoneEntry[] = [];
+export const searchlightSpots: { x: number; z: number; r: number }[] = [];
+export const lampSpots: { x: number; z: number; r: number }[] = [];
+
+export function addShadowZone(x: number, z: number, w: number, d: number, indoor = false) {
+  const box = new THREE.Box3(new THREE.Vector3(x - w / 2, -1, z - d / 2), new THREE.Vector3(x + w / 2, 5, z + d / 2));
+  shadowZones.push(box); zoneEntries.push({ box, indoor });
 }
-export function lightLevel(p: THREE.Vector3) { return shadowZones.some(b => b.containsPoint(p)) ? 0.5 : 1; }
+
+export function inIndoorShadow(p: { x: number; y: number; z: number }) {
+  for (let i = 0; i < zoneEntries.length; i++) {
+    const z = zoneEntries[i]; if (!z.indoor) continue;
+    const b = z.box; if (p.x >= b.min.x && p.x <= b.max.x && p.z >= b.min.z && p.z <= b.max.z && p.y >= b.min.y && p.y <= b.max.y) return true;
+  }
+  return false;
+}
+
+/** True when an active tower searchlight beam sweeps over an outdoor position. */
+export function inSpotlight(p: { x: number; y: number; z: number }): boolean {
+  if (p.y > 6.5 || inIndoorShadow(p)) return false;
+  for (let i = 0; i < searchlightSpots.length; i++) {
+    const s = searchlightSpots[i], dx = p.x - s.x, dz = p.z - s.z;
+    if (dx * dx + dz * dz <= s.r * s.r) return true;
+  }
+  return false;
+}
+
+export function lightLevel(p: THREE.Vector3) {
+  let inShadow = false, indoor = false;
+  for (let i = 0; i < zoneEntries.length; i++) {
+    const z = zoneEntries[i];
+    if (z.box.containsPoint(p)) { inShadow = true; if (z.indoor) { indoor = true; break; } }
+  }
+  if (indoor) return 0.5;
+  for (let i = 0; i < searchlightSpots.length; i++) {
+    const s = searchlightSpots[i], dx = p.x - s.x, dz = p.z - s.z, d2 = dx * dx + dz * dz;
+    if (p.y <= 6.5 && d2 <= s.r * s.r) return 1.8 - 0.35 * (d2 / (s.r * s.r));
+  }
+  if (inShadow) return 0.5;
+  for (let i = 0; i < lampSpots.length; i++) {
+    const l = lampSpots[i], dx = p.x - l.x, dz = p.z - l.z, d2 = dx * dx + dz * dz;
+    if (d2 < l.r * l.r) return 1 + 0.2 * (1 - d2 / (l.r * l.r));
+  }
+  return 1;
+}

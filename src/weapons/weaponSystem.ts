@@ -3,243 +3,1009 @@ import { RAPIER } from '../core/physics';
 import type { Input } from '../core/input';
 import type { Player } from '../player/player';
 import { audio } from '../core/audio';
+import { feel } from '../core/feel';
 import { emitNoise } from '../core/noise';
-import { WEAPONS, type WeaponDef } from './defs';
+import { WEAPONS, type WeaponDef, type WeaponId } from './defs';
 import { Fx } from './fx';
 import type { Hittable } from './targets';
 import { stepGrenade, THROW_SPEED } from './grenade';
-import { assets } from '../ai/characters';
-import { buildGuardRifle, buildPistol, buildShotgun, buildSmg } from './gunModels';
+import {
+  buildAssaultRifleRig,
+  buildDeagleRig,
+  buildKnife,
+  buildKnifeRig,
+  buildPistolRig,
+  buildShotgunRig,
+  buildSmgRig,
+  buildSniperRig,
+  type ArticulatedWeaponRig,
+} from './gunModels';
 import { setHTML, setStyle, setText } from '../ui/hud';
 
-interface Ammo { mag: number; reserve: number; }
+interface Ammo { mag: number; reserve: number; chambered: boolean; }
 interface Grenade { p: THREE.Vector3; v: THREE.Vector3; t: number; mesh: THREE.Mesh; }
+interface Lure { p: THREE.Vector3; v: THREE.Vector3; t: number; bounces: number; mesh: THREE.Mesh; }
+
+const GRENADE_GEO = new THREE.SphereGeometry(0.055, 10, 8);
+const GRENADE_MAT = new THREE.MeshStandardMaterial({ color: 0x2d3a22, roughness: 0.65 });
+const LURE_GEO = new THREE.CylinderGeometry(0.009, 0.009, 0.032, 8).rotateZ(Math.PI / 2);
+const LURE_MAT = new THREE.MeshStandardMaterial({ color: 0xd8a848, metalness: 0.85, roughness: 0.25, emissive: 0x332000 });
+const BLAST_GEO = new THREE.SphereGeometry(1, 16, 12);
+const DIGIT_CODES = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7'];
+const NUMPAD_CODES = ['Numpad1', 'Numpad2', 'Numpad3', 'Numpad4', 'Numpad5', 'Numpad6', 'Numpad7'];
+const clampSway = (v: number) => (v < -0.05 ? -0.05 : v > 0.05 ? 0.05 : v);
+let _penHandle = -1;
+const PEN_PRED = (c: RAPIER.Collider) => c.handle !== _penHandle && !c.isSensor();
+
+/** Set of Rapier collider handles representing thin penetrable cover (wooden doors, crates, window panes). */
+export const penetrableColliders = new Set<number>();
 
 export class WeaponSystem {
-  private order: WeaponDef[] = [WEAPONS.pistol, WEAPONS.rifle, WEAPONS.smg, WEAPONS.shotgun];
-  private owned = new Set<string>(['pistol']);
-  private cur = 0; private ammo: Record<string, Ammo> = {};
-  private cooldown = 0; private reloading = 0; private ads = 0; private kick = 0; private switchT = 0;
-  grenades = 0; shots = 0; hits = 0; private aimingGrenade = false; private grenadeList: Grenade[] = [];
-  private binoculars = false; private flashT = 0;
-  private fx: Fx; private view = new THREE.Group(); private models: Record<string, THREE.Group> = {};
-  private muzzle = new THREE.PointLight(0xffaa55, 0, 12); private flashMesh: THREE.Mesh;
-  private preview: THREE.Line; private blast: THREE.Mesh[] = [];
-  private dummies = new Map<number, Hittable>(); private hudEls: Record<string, HTMLElement>;
-  private hitMarkerT = 0; private baseFov = 75;
-  /** current spread in radians, read by the crosshair */
+  private order: WeaponDef[] = [
+    WEAPONS.knife,
+    WEAPONS.pistol,
+    WEAPONS.deagle,
+    WEAPONS.smg,
+    WEAPONS.rifle,
+    WEAPONS.shotgun,
+    WEAPONS.sniper,
+  ];
+  private owned = new Set<string>(['knife', 'pistol']);
+  private cur = 1; // Start with Glock 17 SD ready in hand; Slot 1 is M9 Combat Knife!
+  private ammo: Record<string, Ammo> = {};
+  private semiOverride = new Set<string>();
+  private cooldown = 0;
+  private reloading = 0;
+  private reloadDur = 1;
+  private reloadDry = false;
+  private reloadStage = 0;
+  // Shotgun shell-by-shell physical reload state
+  private shellReload = false;
+  private shellTimer = 0;
+  private shellDry = false;
+  private pumpT = 0; // >0 after firing shotgun: physical fore-end pump rack!
+  private boltSnapT = 0; // >0 after firing pistol/rifle/sniper/deagle: physical slide/bolt reciprocation!
+
+  private ads = 0;
+  private kick = 0;
+  private switchT = 0;
+  private recPitch = 0;
+  private recYaw = 0;
+  grenades = 0; shots = 0; hits = 0; headshots = 0;
+  private aimingGrenade = false; private grenadeList: Grenade[] = [];
+  private lureList: Lure[] = []; private lureCd = 0;
+  binoculars = false; private binoZoom = 0; // 0 = 4x (18 deg), 1 = 8x (9 deg)
+  private sniperZoom = 0; // 0 = 4.5x (16 deg), 1 = 10x (7.4 deg)
+  private flashT = 0;
+  fx: Fx;
+  private view = new THREE.Group();
+  private rigs: Record<WeaponId, ArticulatedWeaponRig>;
+  private quickKnife: THREE.Group; private slashT = 0;
+  private flashMesh: THREE.Mesh;
+  private preview: THREE.Line; private previewArr = new Float32Array(61 * 3);
+  private blast: THREE.Mesh[] = [];
+  private dummies = new Map<number, Hittable>();
+  private hudEls: Record<string, HTMLElement>;
+  private binoInfoEl: HTMLElement | null;
+  private binoLockEl: HTMLElement | null;
+  private scopeEl!: HTMLElement;
+  private scopeInfoEl!: HTMLElement;
+  private slotsDirty = true;
+  private lastHitKind = '';
+  private hitMarkerT = 0; private hitKind: 'body' | 'head' | 'kill' = 'body';
+  baseFov = Number(localStorage.ironRailFov ?? '75');
   spreadNow = 0;
-  /** Hold breath: aiming + standing still + Shift steadies the aim for up to 4 s, then a gasp and a shaky moment. */
-  holdingBreath = false; private holdT = 0; private breathCd = 0; private gasp = false;
+  holdingBreath = false; holdT = 0; breathCd = 0; private gasp = false;
   consumeGasp() { const g = this.gasp; this.gasp = false; return g; }
   private swayX = 0; private swayY = 0; private bobT = 0; private driftX = 0; private driftY = 0;
-  /** called with 0..1 when a grenade goes off near the player */
+
   onBlast?: (amount: number) => void;
+  onFlash?: (pos: THREE.Vector3, color: number, intensity: number, dist: number, dur?: number) => void;
+  onShake?: (amount: number) => void;
+  onKill?: (target: Hittable, head: boolean) => void;
+  onSilentKill?: (target: Hittable) => void;
+  onRecon?: (origin: THREE.Vector3, dir: THREE.Vector3, dt: number) => { text: string; lock: number };
+  /** Callback to test/execute close-quarters silent backstab against an enemy guard. */
+  onMeleeStrike?: (origin: THREE.Vector3, dir: THREE.Vector3) => 'silent' | 'hit' | 'miss';
+
+  setFov(v: number) { this.baseFov = Math.max(60, Math.min(100, Math.round(v))); localStorage.ironRailFov = String(this.baseFov); }
+
+  // Zero-alloc scratch vectors
+  private hipV = new THREE.Vector3(0.2, -0.2, -0.44);
+  private rRight = new THREE.Vector3(); private rUp = new THREE.Vector3(); private rDir = new THREE.Vector3();
+  private hitPt = new THREE.Vector3(); private hitN = new THREE.Vector3(); private muzWorld = new THREE.Vector3();
+  private gDir = new THREE.Vector3(); private gPos = new THREE.Vector3(); private gVel = new THREE.Vector3();
+  private tmpV = new THREE.Vector3();
+  private rayObj = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
+  private penRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
+  private shotHits = new Map<Hittable, { dmg: number; head: boolean }>();
 
   constructor(private scene: THREE.Scene, private world: RAPIER.World, private camera: THREE.PerspectiveCamera, private player: Player, dummies: Map<number, Hittable>) {
     this.dummies = dummies;
-    for (const w of this.order) this.ammo[w.id] = { mag: 0, reserve: 0 };
-    this.ammo.pistol.mag = 8; // start with a single 8-round magazine: ammo has to be found
+    for (const w of this.order) this.ammo[w.id] = { mag: 0, reserve: 0, chambered: false };
+    this.ammo.pistol = { mag: 12, reserve: 24, chambered: true }; // Start covertly armed with Glock 17 SD (12+1) + 2 spare mags
     this.fx = new Fx(scene);
-    scene.add(camera); camera.add(this.view); camera.add(this.muzzle);
-    this.muzzle.position.set(0.1, -0.1, -1);
-    this.models.rifle = assets.rifle ? this.makeFpsRifle() : this.viewGun(buildGuardRifle(), 1);
-    this.models.pistol = this.viewGun(buildPistol(), 1.35);
-    this.models.smg = this.viewGun(buildSmg(), 1.05);
-    this.models.shotgun = this.viewGun(buildShotgun(), 1.0);
-    for (const m of Object.values(this.models)) this.view.add(m);
-    this.flashMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 0.18), new THREE.MeshBasicMaterial({ color: 0xffd080, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+    scene.add(camera); camera.add(this.view);
+
+    this.rigs = {
+      knife: buildKnifeRig(),
+      pistol: buildPistolRig(),
+      deagle: buildDeagleRig(),
+      smg: buildSmgRig(),
+      rifle: buildAssaultRifleRig(),
+      shotgun: buildShotgunRig(),
+      sniper: buildSniperRig(),
+    };
+    for (const r of Object.values(this.rigs)) {
+      r.holder.position.copy(this.hipV);
+      this.view.add(r.holder);
+    }
+    this.quickKnife = buildKnife(); this.quickKnife.visible = false; this.quickKnife.scale.setScalar(1.25); this.view.add(this.quickKnife);
+
+    this.flashMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.18, 0.18),
+      new THREE.MeshBasicMaterial({ color: 0xffd488, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
+    );
     this.flashMesh.visible = false; this.view.add(this.flashMesh);
-    this.preview = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffe080 })); this.preview.visible = false; this.preview.frustumCulled = false; scene.add(this.preview);
-    const ids = ['weapon', 'ammo', 'nades', 'hit', 'binos', 'reload', 'slots', 'cross']; this.hudEls = Object.fromEntries(ids.map(i => [i, document.getElementById(i)!]));
-    this.equip(0, true);
+
+    const prevGeo = new THREE.BufferGeometry(); prevGeo.setAttribute('position', new THREE.BufferAttribute(this.previewArr, 3));
+    this.preview = new THREE.Line(prevGeo, new THREE.LineBasicMaterial({ color: 0xffe080, transparent: true, opacity: 0.85 }));
+    this.preview.visible = false; this.preview.frustumCulled = false; scene.add(this.preview);
+
+    const ids = ['weapon', 'ammo', 'nades', 'hit', 'binos', 'reload', 'slots', 'cross'];
+    this.hudEls = Object.fromEntries(ids.map(i => [i, document.getElementById(i)!]));
+    this.binoInfoEl = document.getElementById('binoInfo');
+    this.binoLockEl = document.querySelector('#binoLock i') as HTMLElement | null;
+    this.buildScopeOverlay();
+    this.equip(1, true);
   }
 
-  /** Wrap a profile-built gun (see gunModels.ts) as a first-person view model. */
-  private viewGun(model: THREE.Group, scale: number) {
-    const g = new THREE.Group(); model.scale.setScalar(scale); g.add(model);
-    g.userData.muzzleZ = -(model.userData.muzzleU as number) * scale; g.position.set(0.2, -0.2, -0.45);
-    return g;
+  /** Build illuminated Russian PSO-1 optical sniper scope overlay dynamically inside `#hud` (zero HTML merge conflict). */
+  private buildScopeOverlay() {
+    let el = document.getElementById('sniperScope');
+    if (!el) {
+      const style = document.createElement('style');
+      style.textContent = `
+#sniperScope{position:absolute;inset:0;display:none;pointer-events:none;z-index:2;background:radial-gradient(circle at 50% 50%,transparent 0 33vh,rgba(0,0,0,.65) 33.6vh,rgba(2,5,4,.985) 35vh)}
+#sniperScope .ring{position:absolute;left:50%;top:50%;width:68vh;height:68vh;margin:-34vh 0 0 -34vh;border-radius:50%;border:2.5px solid rgba(18,26,22,.95);box-shadow:inset 0 0 28px rgba(0,0,0,.9),0 0 0 2px rgba(255,90,60,.16)}
+#sniperScope svg{position:absolute;left:50%;top:50%;width:64vh;height:64vh;margin:-32vh 0 0 -32vh;overflow:visible}
+#sniperScopeInfo{position:absolute;left:50%;top:calc(50% + 23vh);transform:translateX(-50%);padding:4px 12px;border:1px solid rgba(255,95,70,.42);border-radius:3px;background:rgba(6,12,10,.78);font:700 11px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.18em;color:#ff8976;white-space:nowrap;text-shadow:0 0 8px rgba(255,70,50,.5)}`;
+      document.head.appendChild(style);
+      el = document.createElement('div');
+      el.id = 'sniperScope';
+      el.innerHTML = `
+        <div class="ring"></div>
+        <svg viewBox="-200 -200 400 400">
+          <line x1="-195" y1="0" x2="-36" y2="0" stroke="rgba(15,20,18,0.9)" stroke-width="1.6"/>
+          <line x1="36" y1="0" x2="195" y2="0" stroke="rgba(15,20,18,0.9)" stroke-width="1.6"/>
+          <line x1="0" y1="46" x2="0" y2="195" stroke="rgba(15,20,18,0.9)" stroke-width="1.6"/>
+          <line x1="0" y1="-195" x2="0" y2="-45" stroke="rgba(15,20,18,0.45)" stroke-width="1"/>
+          ${[-30, -20, -10, 10, 20, 30].map(x => `<line x1="${x}" y1="-4" x2="${x}" y2="4" stroke="#ff4f3b" stroke-width="1.2" opacity="0.88"/>`).join('')}
+          <polyline points="-7,7 0,0 7,7" fill="none" stroke="#ff422e" stroke-width="2" stroke-linecap="round"/>
+          <polyline points="-5,19 0,13 5,19" fill="none" stroke="#ff422e" stroke-width="1.5" opacity="0.85"/>
+          <polyline points="-4,31 0,26 4,31" fill="none" stroke="#ff422e" stroke-width="1.3" opacity="0.72"/>
+          <circle cx="0" cy="0" r="1.4" fill="#ff6a55"/>
+          <path d="M -115 80 Q -75 76 -48 48" fill="none" stroke="#ff422e" stroke-width="1.2" opacity="0.62"/>
+          <line x1="-115" y1="84" x2="-48" y2="84" stroke="#ff422e" stroke-width="1.1" opacity="0.55"/>
+        </svg>
+        <div id="sniperScopeInfo">PSO-1 · 4.5× · [WHEEL] ZOOM · [SHIFT] HOLD BREATH</div>`;
+      document.getElementById('hud')!.appendChild(el);
+    }
+    this.scopeEl = el;
+    this.scopeInfoEl = document.getElementById('sniperScopeInfo')!;
   }
-  /** CC0 first-person rifle + hands model (OpenGameArt). Falls back to the primitive gun if the file is missing. */
-  private rifleMixer?: THREE.AnimationMixer; private rifleFire?: THREE.AnimationAction;
-  private makeFpsRifle() {
-    const holder = new THREE.Group(), model = assets.rifle!.scene, box = new THREE.Box3().setFromObject(model), size = box.getSize(new THREE.Vector3());
-    const k = 0.9 / size.z; model.scale.setScalar(k); model.position.set(-(box.min.x + size.x / 2) * k, -box.max.y * k + 0.02, -box.min.z * k * 0 + (-box.max.z * k) + 0.1);
-    model.traverse(o => { (o as THREE.Mesh).frustumCulled = false; });
-    holder.add(model); holder.userData.muzzleZ = -0.82; holder.position.set(0.2, -0.2, -0.45);
-    const clip = assets.rifle!.animations.find(a => a.name === 'fire'); if (clip) { this.rifleMixer = new THREE.AnimationMixer(model); this.rifleFire = this.rifleMixer.clipAction(clip); this.rifleFire.setLoop(THREE.LoopOnce, 1); this.rifleFire.clampWhenFinished = false; }
-    return holder;
-  }
+
   private get w() { return this.order[this.cur]; }
   private get a() { return this.ammo[this.w.id]; }
-  private equip(i: number, instant = false) {
-    if (!this.owned.has(this.order[i].id)) return;
-    this.cur = i; this.reloading = 0; this.switchT = instant ? 0 : 0.35;
-    for (const [id, m] of Object.entries(this.models)) m.visible = id === this.w.id;
+  private get rig() { return this.rigs[this.w.id]; }
+  get moveSpeedMul() { return this.w.moveMul; }
+  get isScopedAiming() { return !!this.w.scoped && this.ads > 0.76 && !this.binoculars && this.reloading <= 0 && !this.shellReload; }
+
+  private resetRigPose(r: ArticulatedWeaponRig, emptySlideLock = false) {
+    if (r.mag) { r.mag.visible = true; r.mag.position.copy(r.magRest); r.mag.rotation.set(0, 0, 0); }
+    if (r.bolt) { r.bolt.position.copy(r.boltRest); if (emptySlideLock) r.bolt.position.z += r.boltTravel * 0.88; }
+    if (r.pump) r.pump.position.copy(r.pumpRest);
+    if (r.shell) r.shell.visible = false;
+    r.leftHand.position.copy(r.leftRest); r.leftHand.rotation.set(0, 0, 0);
+    r.rightHand.position.copy(r.rightRest); r.rightHand.rotation.set(0, 0, 0);
+    r.gun.rotation.set(0, 0, 0);
   }
 
-  /** Pickup API used by crates and drops. */
+  private equip(i: number, instant = false) {
+    if (i < 0 || i >= this.order.length || !this.owned.has(this.order[i].id)) return;
+    this.cur = i;
+    this.slotsDirty = true;
+    this.reloading = 0; this.reloadStage = 0; this.shellReload = false; this.pumpT = 0; this.boltSnapT = 0;
+    this.switchT = instant ? 0 : 0.3;
+    for (const [id, r] of Object.entries(this.rigs)) {
+      const active = id === this.w.id;
+      r.holder.visible = active;
+      if (active) {
+        const a = this.ammo[id];
+        this.resetRigPose(r, (id === 'pistol' || id === 'deagle') && a.mag === 0 && !a.chambered);
+      }
+    }
+  }
+
+  /**Serializable state for IGI 2 Map Computer Tactical Uplink Save / Restore! */
+  saveState() {
+    return {
+      owned: [...this.owned],
+      cur: this.cur,
+      ammo: Object.fromEntries(Object.entries(this.ammo).map(([k, v]) => [k, { ...v }])),
+      grenades: this.grenades,
+      shots: this.shots,
+      hits: this.hits,
+      headshots: this.headshots,
+      semi: [...this.semiOverride],
+    };
+  }
+  loadState(s: ReturnType<WeaponSystem['saveState']>) {
+    this.owned = new Set(s.owned);
+    for (const [k, v] of Object.entries(s.ammo)) if (this.ammo[k]) this.ammo[k] = { ...v };
+    this.grenades = s.grenades; this.shots = s.shots; this.hits = s.hits; this.headshots = s.headshots;
+    this.semiOverride = new Set(s.semi);
+    this.reloading = 0; this.shellReload = false; this.ads = 0; this.binoculars = false;
+    this.equip(s.cur, true);
+  }
+
+  reset() {
+    this.owned.clear(); this.owned.add('knife'); this.owned.add('pistol');
+    this.semiOverride.clear();
+    for (const w of this.order) this.ammo[w.id] = { mag: 0, reserve: 0, chambered: false };
+    this.ammo.pistol = { mag: 12, reserve: 24, chambered: true };
+    this.grenades = 0; this.shots = 0; this.hits = 0; this.headshots = 0;
+    this.cooldown = 0; this.reloading = 0; this.reloadStage = 0; this.shellReload = false; this.pumpT = 0; this.boltSnapT = 0;
+    this.ads = 0; this.kick = 0; this.switchT = 0; this.sniperZoom = 0;
+    this.recPitch = 0; this.recYaw = 0; this.slashT = 0; this.quickKnife.visible = false;
+    this.binoculars = false; this.aimingGrenade = false; this.preview.visible = false;
+    this.holdingBreath = false; this.holdT = 0; this.breathCd = 0; this.gasp = false; this.lureCd = 0;
+    for (const g of this.grenadeList) this.scene.remove(g.mesh); this.grenadeList.length = 0;
+    for (const l of this.lureList) this.scene.remove(l.mesh); this.lureList.length = 0;
+    for (const b of this.blast) { this.scene.remove(b); (b.material as THREE.Material).dispose(); } this.blast.length = 0;
+    this.fx.reset();
+    this.equip(1, true);
+  }
+
+  /** Trigger visual + audio silent knife takedown lunge (`F` prompt or `LMB` knife backstab). */
+  triggerTakedown() {
+    this.slashT = 0.36;
+    if (this.w.id !== 'knife') this.quickKnife.visible = true;
+    audio.takedown();
+    this.hitKind = 'kill'; this.hitMarkerT = 0.26;
+  }
+
   giveWeapon(id: string, rounds: number, equip = true) {
-    const def = this.order.find(w => w.id === id)!;
-    if (!this.owned.has(id)) { this.owned.add(id); this.ammo[id].mag = def.mag; if (equip) this.equip(this.order.indexOf(def)); }
+    const def = this.order.find(w => w.id === id);
+    if (!def) return;
+    if (!this.owned.has(id)) {
+      this.owned.add(id);
+      this.slotsDirty = true;
+      this.ammo[id].mag = def.mag;
+      this.ammo[id].chambered = !!def.plusOne;
+      if (equip) this.equip(this.order.indexOf(def));
+    }
     this.ammo[id].reserve += rounds;
   }
   giveAmmo(id: string, rounds: number) { if (this.owned.has(id)) this.ammo[id].reserve += rounds; }
-  /** ammo for whatever is in hand (enemy drops) */
-  giveAmmoCurrent(rounds: number) { this.ammo[this.w.id].reserve += rounds; }
-  has(id: string) { return this.owned.has(id); }
-  /** Next owned weapon (touch controls have no number keys). */
-  cycleWeapon(dir = 1) {
-    if (this.owned.size < 2) { this.notify('Only the pistol so far: open army crates or take a rifle from a downed guard'); return; }
-    const n = this.order.length; for (let k = 1; k <= n; k++) { const i = (((this.cur + dir * k) % n) + n) % n; if (this.owned.has(this.order[i].id)) { if (i !== this.cur) this.equip(i); return; } }
+  giveAmmoCurrent(rounds: number) {
+    const target = this.w.melee ? 'pistol' : this.w.id;
+    this.ammo[target].reserve += rounds;
   }
-  private notify(msg: string) { const t = document.getElementById('toast')!; t.textContent = msg; t.style.opacity = '1'; clearTimeout(this.notifyT); this.notifyT = setTimeout(() => (t.style.opacity = '0'), 2500); }
+  has(id: string) { return this.owned.has(id); }
+  cycleWeapon(dir = 1) {
+    const n = this.order.length;
+    for (let k = 1; k <= n; k++) {
+      const i = (((this.cur + dir * k) % n) + n) % n;
+      if (this.owned.has(this.order[i].id)) { if (i !== this.cur) this.equip(i); return; }
+    }
+  }
+  notify(msg: string) {
+    const t = document.getElementById('toast')!;
+    t.textContent = msg; t.style.opacity = '1';
+    clearTimeout(this.notifyT);
+    this.notifyT = setTimeout(() => (t.style.opacity = '0'), 2500);
+  }
   private notifyT?: ReturnType<typeof setTimeout>;
   get currentId() { return this.w.id; }
-  private startReload() {
-    if (this.reloading > 0 || this.a.mag === this.w.mag || this.a.reserve <= 0) return;
-    this.reloading = this.w.reloadTime; audio.reload('out'); setTimeout(() => audio.reload('in'), this.w.reloadTime * 700);
-  }
-  private currentSpread(input: Input) {
-    let s = this.w.spread;
-    if (this.player.sprinting) s *= 3; else if (this.player.moving) s *= 1.8;
-    if (this.player.stance === 'crouch') s *= 0.7; else if (this.player.stance === 'prone') s *= 0.45;
-    return s * (1 + (this.ads > 0.5 ? this.w.adsSpread - 1 : 0)) + this.kick * 0.5;
+
+  private maxMag(w: WeaponDef, a: Ammo) {
+    return w.mag + (w.plusOne && a.chambered ? 1 : 0);
   }
 
-  private fire(input: Input) {
+  private startReload() {
     const w = this.w, a = this.a;
-    this.cooldown = 60 / w.rpm;
-    if (a.mag <= 0) { audio.empty(); return; }
-    a.mag--; this.shots++;
-    w.id === 'pistol' ? audio.pistolSuppressed() : audio.rifle(w.sound);
-    emitNoise(this.player.pos, w.noise);
-    const sp = this.currentSpread(input), origin = this.camera.position;
-    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion), up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
-    for (let i = 0; i < (w.pellets ?? 1); i++) {
-      const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
-      const r = Math.sqrt(Math.random()) * sp, th = Math.random() * Math.PI * 2;
-      dir.addScaledVector(right, Math.cos(th) * r).addScaledVector(up, Math.sin(th) * r).normalize();
-      const hit = this.world.castRayAndGetNormal(new RAPIER.Ray(origin, dir), w.range, true, undefined, undefined, this.player.col);
-      if (!hit) continue;
-      const pt = origin.clone().addScaledVector(dir, hit.timeOfImpact), n = new THREE.Vector3(hit.normal.x, hit.normal.y, hit.normal.z);
-      const d = this.dummies.get(hit.collider.handle);
-      if (d) { d.takeHit(w.damage, pt.y > d.mesh.position.y + 1.5); if (i === 0) this.hits++; this.hitMarkerT = 0.15; audio.hit(); this.fx.sparks(pt, n, 2); }
-      else { this.fx.sparks(pt, n, 3); this.fx.hole(pt, n); if (i === 0) audio.impact(); }
+    if (w.melee || this.reloading > 0 || this.shellReload || a.reserve <= 0) return;
+    const cap = this.maxMag(w, a);
+    if (a.mag >= cap) return;
+
+    // Shotgun: physical shell-by-shell insertion into the bottom loading port!
+    if (w.id === 'shotgun') {
+      this.shellReload = true;
+      this.shellDry = a.mag === 0;
+      this.shellTimer = 0.36;
+      this.reloadStage = 0;
+      return;
     }
-    // recoil: pitch kick plus a little yaw wobble; recovers over time
-    const k = w.recoil * (this.ads > 0.5 ? 0.7 : 1) * (this.player.stance === 'stand' ? 1 : 0.8);
-    this.player.pitch += k; this.player.yaw += (Math.random() - 0.5) * k * 0.6; this.kick = Math.min(0.06, this.kick + k);
-    this.flashT = 0.045; this.viewKick = 0.05; if (w.id === 'rifle' && this.rifleFire) this.rifleFire.reset().play();
+
+    // Box-magazine weapons: physical tactical (+1 chamber retained) vs dry (empty mag drop + bolt rack) reload
+    this.reloadDry = a.mag === 0 && !a.chambered;
+    if (a.mag > 0 && w.plusOne) a.chambered = true;
+    const mul = this.reloadDry ? 1.0 : (w.tacReloadMul ?? 0.78);
+    this.reloadDur = w.reloadTime * mul;
+    this.reloading = this.reloadDur;
+    this.reloadStage = 1;
+    audio.weaponFoley('magRelease');
+  }
+
+  private currentSpread() {
+    if (this.w.melee) return 0;
+    let s = this.w.spread;
+    if (this.player.sprinting) s *= 3; else if (this.player.moving) s *= 1.75;
+    if (this.player.stance === 'crouch') s *= 0.7; else if (this.player.stance === 'prone') s *= 0.45;
+    const breathMul = this.holdingBreath ? 0.25 : 1;
+    return s * THREE.MathUtils.lerp(1, this.w.adsSpread, this.ads) * breathMul + this.kick * 0.45;
+  }
+
+  private fireMelee() {
+    this.cooldown = 60 / this.w.rpm;
+    this.slashT = 0.34;
+    this.rDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const res = this.onMeleeStrike?.(this.camera.position, this.rDir) ?? 'miss';
+    if (res === 'silent') {
+      audio.takedown();
+      this.hitKind = 'kill'; this.hitMarkerT = 0.26;
+      return;
+    }
+    if (res === 'hit') {
+      audio.takedown();
+      this.hitKind = 'body'; this.hitMarkerT = 0.18;
+      emitNoise(this.player.pos, 4.5);
+      return;
+    }
+    // Check non-guard Hittables (practice dummies, cameras, glass) within knife reach
+    this.rayObj.origin.x = this.camera.position.x; this.rayObj.origin.y = this.camera.position.y; this.rayObj.origin.z = this.camera.position.z;
+    this.rayObj.dir.x = this.rDir.x; this.rayObj.dir.y = this.rDir.y; this.rayObj.dir.z = this.rDir.z;
+    const hit = this.world.castRayAndGetNormal(this.rayObj, this.w.range, true, undefined, undefined, this.player.col);
+    if (hit) {
+      const d = this.dummies.get(hit.collider.handle);
+      if (d) {
+        const wasAlive = d.hp > 0;
+        d.takeHit(60, false, this.player.pos, true);
+        audio.takedown();
+        this.hitKind = wasAlive && d.hp <= 0 ? 'kill' : 'body';
+        this.hitMarkerT = 0.2;
+        if (wasAlive && d.hp <= 0) this.onKill?.(d, false);
+        return;
+      }
+      audio.impact();
+    } else {
+      audio.weaponFoley('magOut'); // crisp air whoosh
+    }
+  }
+
+  private fire() {
+    const w = this.w, a = this.a;
+    if (w.melee) { this.fireMelee(); return; }
+    this.cooldown = 60 / w.rpm;
+    const totalRounds = a.mag;
+    if (totalRounds <= 0) { audio.empty(); return; }
+    a.mag--;
+    if (a.mag === 0) a.chambered = false;
+    else if (w.plusOne) a.chambered = true;
+    this.shots++;
+
+    if (w.id === 'pistol') audio.pistolSuppressed();
+    else if (w.id === 'smg') { audio.pistolSuppressed(); audio.smg(0.28); } // MP5SD6 subsonic integral suppressor bark!
+    else if (w.id === 'deagle') audio.sniper(0.78);
+    else if (w.id === 'sniper') audio.sniper(1.0);
+    else if (w.id === 'shotgun') { audio.shotgun(); this.pumpT = 0.56; this.pumpSoundStage = 0; }
+    else audio.rifle(w.sound);
+
+    this.boltSnapT = 0.11;
+    emitNoise(this.player.pos, w.noise);
+
+    const sp = this.currentSpread(), origin = this.camera.position;
+    this.rRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    this.rUp.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
+    const r = this.rig, m = r.holder;
+    this.muzWorld.set(m.position.x, m.position.y, m.position.z + r.muzzleZ).applyMatrix4(this.camera.matrixWorld);
+
+    // Eject spinning brass casing (shotgun ejects when pump racks back!)
+    if (w.id !== 'shotgun') {
+      this.gPos.set(m.position.x + 0.03, m.position.y + 0.02, m.position.z - 0.08).applyMatrix4(this.camera.matrixWorld);
+      this.fx.casing(this.gPos, this.rRight, this.rUp);
+    }
+
+    let anyHit = false, bestHit: 'none' | 'body' | 'head' | 'kill' = 'none', surfaceImpact = false;
+    this.shotHits.clear();
+    const pellets = w.pellets ?? 1;
+    const suppressed = w.id === 'pistol' || w.id === 'smg';
+
+    for (let i = 0; i < pellets; i++) {
+      this.rDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+      const rad = Math.sqrt(Math.random()) * sp, th = Math.random() * Math.PI * 2;
+      this.rDir.addScaledVector(this.rRight, Math.cos(th) * rad).addScaledVector(this.rUp, Math.sin(th) * rad).normalize();
+      this.rayObj.origin.x = origin.x; this.rayObj.origin.y = origin.y; this.rayObj.origin.z = origin.z;
+      this.rayObj.dir.x = this.rDir.x; this.rayObj.dir.y = this.rDir.y; this.rayObj.dir.z = this.rDir.z;
+      const hit = this.world.castRayAndGetNormal(this.rayObj, w.range, true, undefined, undefined, this.player.col);
+      if (!hit) {
+        if (i === 0) { this.hitPt.copy(origin).addScaledVector(this.rDir, Math.min(w.range, 80)); this.fx.tracer(this.muzWorld, this.hitPt, suppressed); }
+        continue;
+      }
+      this.hitPt.copy(origin).addScaledVector(this.rDir, hit.timeOfImpact);
+      this.hitN.set(hit.normal.x, hit.normal.y, hit.normal.z);
+      if (i === 0 || (pellets > 1 && i % 2 === 0)) this.fx.tracer(this.muzWorld, this.hitPt, suppressed);
+
+      const hHandle = hit.collider.handle;
+      const d = this.dummies.get(hHandle);
+      if (d) {
+        const head = d.isHead ? d.isHead(this.hitPt.y) : this.hitPt.y >= d.mesh.position.y + 1.42;
+        const acc = this.shotHits.get(d);
+        if (acc) { acc.dmg += w.damage; if (head) acc.head = true; }
+        else this.shotHits.set(d, { dmg: w.damage, head });
+        this.fx.sparks(this.hitPt, this.hitN, 2);
+        this.fx.puff(this.hitPt, this.hitN, true);
+      } else {
+        this.fx.sparks(this.hitPt, this.hitN, 3);
+        this.fx.puff(this.hitPt, this.hitN, false);
+        this.fx.hole(this.hitPt, this.hitN);
+        surfaceImpact = true;
+        if (i === 0) emitNoise(this.hitPt, suppressed ? 6.5 : 15);
+
+        // IGI 2 Material Bullet Penetration: punch through thin wooden doors, crates, and glass!
+        if ((w.penetration ?? 0) >= 0.5 && penetrableColliders.has(hHandle)) {
+          const remRange = w.range - hit.timeOfImpact - 0.28;
+          if (remRange > 1) {
+            this.penRay.origin.x = this.hitPt.x + this.rDir.x * 0.28;
+            this.penRay.origin.y = this.hitPt.y + this.rDir.y * 0.28;
+            this.penRay.origin.z = this.hitPt.z + this.rDir.z * 0.28;
+            this.penRay.dir.x = this.rDir.x; this.penRay.dir.y = this.rDir.y; this.penRay.dir.z = this.rDir.z;
+            _penHandle = hHandle;
+            const hit2 = this.world.castRayAndGetNormal(
+              this.penRay, remRange, true, undefined, undefined, this.player.col, undefined,
+              PEN_PRED
+            );
+            if (hit2) {
+              this.tmpV.set(
+                this.penRay.origin.x + this.rDir.x * hit2.timeOfImpact,
+                this.penRay.origin.y + this.rDir.y * hit2.timeOfImpact,
+                this.penRay.origin.z + this.rDir.z * hit2.timeOfImpact
+              );
+              const d2 = this.dummies.get(hit2.collider.handle);
+              if (d2) {
+                const head2 = d2.isHead ? d2.isHead(this.tmpV.y) : this.tmpV.y >= d2.mesh.position.y + 1.42;
+                const penDmg = w.damage * 0.75;
+                const acc2 = this.shotHits.get(d2);
+                if (acc2) { acc2.dmg += penDmg; if (head2) acc2.head = true; }
+                else this.shotHits.set(d2, { dmg: penDmg, head: head2 });
+                this.fx.puff(this.tmpV, this.hitN, true);
+              } else {
+                this.hitN.set(hit2.normal.x, hit2.normal.y, hit2.normal.z);
+                this.fx.hole(this.tmpV, this.hitN);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Resolve damage: SVD Dragunov is guaranteed 1-SHOT KILL anywhere; Deagle is 2-shot body; headshots are always 1-shot kill!
+    for (const [d, info] of this.shotHits) {
+      const wasAlive = d.hp > 0;
+      const isOneShot = !!w.oneShotBody || info.head;
+      const cap = w.bodyCap ?? 34;
+      const effDmg = isOneShot ? Math.max(150, info.dmg) : Math.min(cap, info.dmg);
+      // Pass `isBlast = true` when weapon exceeds standard 34 body cap (Sniper 1-shot, Deagle 2-shot, close-range Shotgun blast!)
+      d.takeHit(effDmg, info.head, this.player.pos, isOneShot || effDmg > 34.5);
+      anyHit = true;
+      if (wasAlive && d.hp <= 0) { bestHit = 'kill'; if (info.head) this.headshots++; this.onKill?.(d, info.head); }
+      else if (info.head && bestHit !== 'kill') bestHit = 'head';
+      else if (bestHit === 'none') bestHit = 'body';
+    }
+    if (anyHit) {
+      this.hits++;
+      this.hitKind = bestHit === 'none' ? 'body' : bestHit;
+      this.hitMarkerT = bestHit === 'kill' ? 0.25 : bestHit === 'head' ? 0.2 : 0.14;
+      if (bestHit === 'head' || (bestHit === 'kill' && w.id !== 'shotgun')) audio.headshot(); else audio.hit();
+      if (bestHit === 'kill') audio.kill();
+    } else if (surfaceImpact) audio.impact();
+
+    const k = w.recoil * (this.ads > 0.5 ? 0.65 : 1) * (this.player.stance === 'stand' ? 1 : 0.76);
+    const yawK = (Math.random() - 0.5) * k * 0.52;
+    this.player.pitch = Math.min(1.5, this.player.pitch + k);
+    this.player.yaw += yawK;
+    this.recPitch += k * 0.72; this.recYaw += yawK * 0.65;
+    this.kick = Math.min(0.065, this.kick + k);
+    this.flashT = suppressed ? 0.02 : 0.048;
+    this.viewKick = w.id === 'shotgun' || w.id === 'sniper' ? 0.078 : w.id === 'deagle' ? 0.065 : 0.044;
+    if (w.id === 'shotgun' || w.id === 'sniper' || w.id === 'deagle') this.onShake?.(w.id === 'deagle' ? 0.12 : 0.18);
+    this.onFlash?.(this.muzWorld, 0xffaa55, suppressed ? 1.1 : 8.0, suppressed ? 5.5 : 15, 0.05);
   }
   private viewKick = 0;
+  private pumpSoundStage = 0;
+
+  tossDistraction() {
+    if (this.lureCd > 0 || this.binoculars || this.aimingGrenade) return;
+    this.lureCd = 2.4;
+    const dir = new THREE.Vector3(0, 0.22, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const mesh = new THREE.Mesh(LURE_GEO, LURE_MAT); this.scene.add(mesh);
+    this.lureList.push({
+      p: this.camera.position.clone().addScaledVector(dir, 0.45),
+      v: dir.multiplyScalar(13.5).add(new THREE.Vector3(0, 1.2, 0)),
+      t: 2.8, bounces: 0, mesh,
+    });
+    this.viewKick = 0.025;
+  }
 
   private throwGrenade() {
     const dir = new THREE.Vector3(0, 0.25, -1).applyQuaternion(this.camera.quaternion).normalize();
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), new THREE.MeshStandardMaterial({ color: 0x2d3a22 })); this.scene.add(mesh);
-    this.grenadeList.push({ p: this.camera.position.clone().addScaledVector(dir, 0.5), v: dir.multiplyScalar(THROW_SPEED).add(new THREE.Vector3(0, 2, 0).multiplyScalar(0.3)), t: 2.5, mesh });
+    const mesh = new THREE.Mesh(GRENADE_GEO, GRENADE_MAT); this.scene.add(mesh);
+    this.grenadeList.push({ p: this.camera.position.clone().addScaledVector(dir, 0.5), v: dir.multiplyScalar(THROW_SPEED).add(new THREE.Vector3(0, 0.6, 0)), t: 2.5, mesh });
     this.grenades--; audio.pin();
   }
-  private explode(g: Grenade) {
-    audio.explosion(); emitNoise(g.p, 90);
-    const m = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0.9 }));
-    m.position.copy(g.p); m.userData.t = 0; this.scene.add(m); this.blast.push(m);
-    const l = new THREE.PointLight(0xffa050, 60, 40); l.position.copy(g.p); m.add(l);
-    this.fx.sparks(g.p, new THREE.Vector3(0, 1, 0), 40);
-    for (const d of new Set(this.dummies.values())) {
-      const dist = d.mesh.position.distanceTo(g.p);
-      if (dist < 9) d.takeHit(150 * (1 - dist / 9), false);
+
+  detonateAt(pos: THREE.Vector3, radius = 9, maxDmg = 160) {
+    const p = pos.clone();
+    audio.explosion(); emitNoise(p, 92);
+    const m = new THREE.Mesh(BLAST_GEO, new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0.9 }));
+    m.position.copy(p); m.userData.t = 0; this.scene.add(m); this.blast.push(m);
+    if (feel.allowFlash()) {
+      const flInt = feel.reduceFlash ? 16 : 55;
+      this.onFlash?.(p, 0xff9a45, flInt, 42, 0.36);
     }
-    const pd = this.player.pos.distanceTo(g.p); if (pd < 9) this.player.hurt?.(60 * (1 - pd / 9), g.p.clone()); if (pd < 14) this.onBlast?.(1 - pd / 14);
+    this.fx.sparks(p, new THREE.Vector3(0, 1, 0), 42);
+    const seen = new Set<Hittable>();
+    for (const d of this.dummies.values()) {
+      if (seen.has(d)) continue; seen.add(d);
+      const dist = d.mesh.position.distanceTo(p);
+      if (dist < radius) {
+        const wasAlive = d.hp > 0;
+        d.takeHit(maxDmg * (1 - dist / radius), false, p, true);
+        if (wasAlive && d.hp <= 0) this.onKill?.(d, false);
+      }
+    }
+    const pd = this.player.pos.distanceTo(p);
+    if (pd < radius) this.player.hurt?.(60 * (1 - pd / radius), p.clone());
+    if (pd < 14) this.onBlast?.(1 - pd / 14);
+    if (pd < 28) {
+      const sc = Math.max(0.25, 1 - pd / 28);
+      feel.feedback(pd < 12 ? 'large' : 'medium', { scale: sc, skipStop: pd > 16 });
+    }
+  }
+  private explode(g: Grenade) {
+    this.detonateAt(g.p, 9, 160);
     this.scene.remove(g.mesh);
   }
 
+  /** Animate articulated magazine, bolt/slide, pump, shell, and left support hand during physical reloads & firing. */
+  private animatePhysicalWeapon(dt: number) {
+    const r = this.rig, w = this.w, a = this.a;
+
+    // 1. Bolt / slide reciprocation on shot + slide-lock when pistol/deagle runs dry
+    if (this.boltSnapT > 0) this.boltSnapT = Math.max(0, this.boltSnapT - dt);
+    const lockOpen = (w.id === 'pistol' || w.id === 'deagle') && a.mag === 0 && !a.chambered && this.reloading <= 0;
+    if (r.bolt && this.reloading <= 0 && !this.shellReload && this.pumpT <= 0) {
+      const snap = this.boltSnapT > 0 ? Math.sin((this.boltSnapT / 0.11) * Math.PI) : 0;
+      r.bolt.position.copy(r.boltRest);
+      r.bolt.position.z += r.boltTravel * (lockOpen ? 0.88 : snap);
+    }
+
+    // 2. Physical shotgun pump-action rack after every shot!
+    if (this.pumpT > 0 && w.id === 'shotgun') {
+      this.pumpT = Math.max(0, this.pumpT - dt);
+      const prog = 1 - this.pumpT / 0.56; // 0 -> 1
+      if (prog > 0.22 && this.pumpSoundStage === 0) {
+        this.pumpSoundStage = 1;
+        audio.weaponFoley('pumpBack');
+        this.rRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+        this.rUp.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
+        this.gPos.set(r.holder.position.x + 0.03, r.holder.position.y + 0.01, r.holder.position.z - 0.16).applyMatrix4(this.camera.matrixWorld);
+        this.fx.casing(this.gPos, this.rRight, this.rUp);
+      }
+      if (prog > 0.62 && this.pumpSoundStage === 1) {
+        this.pumpSoundStage = 2;
+        audio.weaponFoley('pumpFwd');
+      }
+      const rack = prog < 0.2 ? 0 : prog < 0.52 ? Math.sin(((prog - 0.2) / 0.32) * Math.PI * 0.5) : prog < 0.86 ? Math.cos(((prog - 0.52) / 0.34) * Math.PI * 0.5) : 0;
+      if (r.pump) { r.pump.position.copy(r.pumpRest); r.pump.position.z += rack * r.boltTravel; }
+      if (r.bolt) { r.bolt.position.copy(r.boltRest); r.bolt.position.z += rack * r.boltTravel * 0.9; }
+      r.leftHand.position.copy(r.leftRest); r.leftHand.position.z += rack * r.boltTravel;
+      r.gun.rotation.set(rack * 0.08, 0, rack * 0.06);
+      return;
+    }
+
+    // 3. Shotgun physical shell-by-shell loading into bottom port!
+    if (this.shellReload && w.id === 'shotgun') {
+      this.shellTimer -= dt;
+      // Interruptible by pressing fire if at least 1 shell is in the tube!
+      const cyc = 1 - Math.max(0, this.shellTimer) / 0.38;
+      r.gun.rotation.set(0.28, 0.22, -0.52); // roll shotgun to reveal bottom loading gate
+      if (r.shell) {
+        r.shell.visible = this.reloadStage === 0;
+        const up = Math.min(1, cyc * 1.45);
+        r.shell.position.set(-0.025 * (1 - up), -0.11 + up * 0.085, -0.12 - up * 0.035);
+        r.shell.rotation.set(-0.35 * (1 - up), 0, 0);
+      }
+      if (this.reloadStage === 0) {
+        // Left hand brings red 12ga shell from shell caddy up into loading gate
+        const up = Math.sin(Math.min(1, cyc) * Math.PI);
+        r.leftHand.position.set(
+          THREE.MathUtils.lerp(-0.09, r.magGrab.x, up),
+          THREE.MathUtils.lerp(-0.22, r.magGrab.y, up),
+          THREE.MathUtils.lerp(-0.1, r.magGrab.z, up)
+        );
+        if (this.shellTimer <= 0) {
+          a.mag++; a.reserve--;
+          audio.weaponFoley('shellIn');
+          this.player.addShake(0.035);
+          if (a.mag >= w.mag || a.reserve <= 0) {
+            if (this.shellDry) {
+              this.reloadStage = 1;
+              this.shellTimer = 0.42;
+              audio.weaponFoley('pumpBack');
+            } else {
+              this.shellReload = false;
+              this.resetRigPose(r);
+            }
+          } else {
+            this.shellTimer = 0.38;
+          }
+        }
+      } else {
+        // Dry finish: rack the fore-end pump to chamber the first 12ga shell!
+        const p = 1 - Math.max(0, this.shellTimer) / 0.42;
+        if (p > 0.5 && this.reloadStage === 1) { this.reloadStage = 2; audio.weaponFoley('pumpFwd'); }
+        const rack = Math.sin(Math.min(1, p) * Math.PI);
+        r.gun.rotation.set(0.14 * (1 - p), 0.1 * (1 - p), -0.25 * (1 - p));
+        if (r.pump) { r.pump.position.copy(r.pumpRest); r.pump.position.z += rack * r.boltTravel; }
+        if (r.bolt) { r.bolt.position.copy(r.boltRest); r.bolt.position.z += rack * r.boltTravel * 0.9; }
+        r.leftHand.position.copy(r.leftRest); r.leftHand.position.z += rack * r.boltTravel;
+        if (this.shellTimer <= 0) {
+          this.shellReload = false;
+          this.resetRigPose(r);
+        }
+      }
+      return;
+    }
+
+    // 4. Box-magazine physical multi-part reload choreography (Cant -> Mag Pull/Drop -> Fresh Mag Insert & Tap -> Dry Slide/Bolt Rack!)
+    if (this.reloading > 0) {
+      this.reloading -= dt;
+      const p = THREE.MathUtils.clamp(1 - this.reloading / this.reloadDur, 0, 1);
+      const dry = this.reloadDry;
+      const tOutEnd = dry ? 0.32 : 0.42;
+      const tInStart = dry ? 0.38 : 0.48;
+      const tInEnd = dry ? 0.68 : 0.88;
+      const tRackStart = 0.72;
+
+      // Trigger exact mechanical audio & dropped mag FX at physical keyframe thresholds
+      if (this.reloadStage === 1 && p >= 0.11) {
+        this.reloadStage = 2;
+        audio.weaponFoley('magOut');
+        if (dry) {
+          audio.weaponFoley('dropMag');
+          this.rRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+          this.gPos.set(r.holder.position.x, r.holder.position.y - 0.08, r.holder.position.z - 0.15).applyMatrix4(this.camera.matrixWorld);
+          this.fx.dropMag(this.gPos, this.rRight, this.player.pos.y);
+        }
+      }
+      if (this.reloadStage === 2 && p >= tInEnd - 0.11) {
+        this.reloadStage = 3;
+        audio.weaponFoley('magIn');
+        this.player.addShake(0.05);
+      }
+      if (this.reloadStage === 3 && p >= tInEnd) {
+        this.reloadStage = 4;
+        audio.weaponFoley('magTap');
+      }
+      if (dry && this.reloadStage === 4 && p >= tRackStart + 0.05) {
+        this.reloadStage = 5;
+        audio.weaponFoley('slideBack');
+      }
+      if (dry && this.reloadStage === 5 && p >= 0.88) {
+        this.reloadStage = 6;
+        audio.weaponFoley('slideFwd');
+        this.player.addShake(0.045);
+      }
+
+      // Gun cant angle so the player clearly sees the magwell & ejection port!
+      const cant = p < 0.12 ? p / 0.12 : p > 0.9 ? (1 - p) / 0.1 : 1;
+      r.gun.rotation.set(0.18 * cant, 0.16 * cant, -0.38 * cant);
+
+      // Magazine motion along magwell axis
+      if (r.mag) {
+        if (p < 0.1) {
+          r.mag.visible = true;
+          r.mag.position.copy(r.magRest);
+          r.mag.rotation.set(0, 0, 0);
+        } else if (p < tOutEnd) {
+          const k = Math.pow((p - 0.1) / (tOutEnd - 0.1), 1.4);
+          r.mag.visible = true;
+          r.mag.position.copy(r.magRest).addScaledVector(r.magDropDir, k * 0.24);
+          r.mag.rotation.x = k * (w.id === 'rifle' || w.id === 'smg' ? 0.38 : 0.08);
+        } else if (p < tInStart) {
+          r.mag.visible = false;
+        } else if (p < tInEnd) {
+          const k = 1 - Math.pow(1 - (p - tInStart) / (tInEnd - tInStart), 2.2);
+          r.mag.visible = true;
+          r.mag.position.copy(r.magRest).addScaledVector(r.magDropDir, (1 - k) * 0.24);
+          r.mag.rotation.x = (1 - k) * (w.id === 'rifle' || w.id === 'smg' ? 0.35 : 0.05);
+        } else {
+          r.mag.visible = true;
+          r.mag.position.copy(r.magRest);
+          r.mag.rotation.set(0, 0, 0);
+        }
+      }
+
+      // Left hand choreography: foregrip -> magwell -> belt pouch -> magwell seat -> bolt/slide rack -> foregrip!
+      const beltPos = this.tmpV.set(-0.11, -0.28, -0.08);
+      if (p < 0.1) {
+        r.leftHand.position.lerpVectors(r.leftRest, r.magGrab, p / 0.1);
+      } else if (p < tOutEnd) {
+        const k = (p - 0.1) / (tOutEnd - 0.1);
+        r.leftHand.position.lerpVectors(r.magGrab, beltPos, k);
+      } else if (p < tInStart) {
+        r.leftHand.position.copy(beltPos);
+      } else if (p < tInEnd) {
+        const k = 1 - Math.pow(1 - (p - tInStart) / (tInEnd - tInStart), 2);
+        r.leftHand.position.lerpVectors(beltPos, r.magGrab, k);
+      } else if (dry && p < 0.94) {
+        // Move left hand to charging handle / slide serrations and physically pull bolt back & release!
+        const rk = (p - tInEnd) / (0.94 - tInEnd);
+        if (rk < 0.32) {
+          r.leftHand.position.lerpVectors(r.magGrab, r.boltGrab, rk / 0.32);
+        } else {
+          const pull = rk < 0.72 ? Math.sin(((rk - 0.32) / 0.4) * Math.PI * 0.5) : Math.cos(((rk - 0.72) / 0.28) * Math.PI * 0.5);
+          r.leftHand.position.copy(r.boltGrab);
+          r.leftHand.position.z += pull * r.boltTravel;
+          if (r.bolt) {
+            r.bolt.position.copy(r.boltRest);
+            r.bolt.position.z += pull * r.boltTravel;
+          }
+        }
+      } else {
+        const endStart = dry ? 0.94 : tInEnd;
+        const k = THREE.MathUtils.clamp((p - endStart) / Math.max(0.04, 1 - endStart), 0, 1);
+        r.leftHand.position.lerpVectors(dry ? r.boltGrab : r.magGrab, r.leftRest, k);
+        if (r.bolt) r.bolt.position.copy(r.boltRest);
+      }
+
+      if (this.reloading <= 0) {
+        this.reloading = 0; this.reloadStage = 0;
+        const cap = this.maxMag(w, a);
+        const need = cap - a.mag, take = Math.min(need, a.reserve);
+        a.mag += take; a.reserve -= take;
+        if (a.mag > 0 && w.plusOne) a.chambered = true;
+        this.resetRigPose(r);
+      }
+      return;
+    }
+
+    // Idle / ready reset
+    r.gun.rotation.set(0, 0, 0);
+    r.leftHand.position.copy(r.leftRest);
+  }
+
   update(dt: number, input: Input) {
-    this.cooldown -= dt; this.switchT -= dt; this.kick = Math.max(0, this.kick - dt * 0.08);
-    // pitch recovery after kick
-    // binoculars toggle
+    this.cooldown -= dt; this.switchT -= dt; this.lureCd = Math.max(0, this.lureCd - dt);
+    this.kick = Math.max(0, this.kick - dt * 0.09);
+
+    // Smooth recoil spring recovery
+    if (this.cooldown <= 0.02 && (Math.abs(this.recPitch) > 1e-4 || Math.abs(this.recYaw) > 1e-4)) {
+      const rp = this.recPitch * Math.min(1, dt * 8.5), ry = this.recYaw * Math.min(1, dt * 8.5);
+      this.player.pitch = Math.max(-1.5, this.player.pitch - rp);
+      this.player.yaw -= ry;
+      this.recPitch -= rp; this.recYaw -= ry;
+    }
+
+    // Binoculars toggle & zoom (`B`)
     if (input.hit('KeyB')) { this.binoculars = !this.binoculars; audio.zoom(); this.aimingGrenade = false; }
-    const want = this.binoculars ? 0 : (input.mouseDown(2) && !this.player.sprinting && this.reloading <= 0 && !this.aimingGrenade ? 1 : 0);
-    this.ads += (want - this.ads) * Math.min(1, dt * 12);
+    if (this.binoculars && input.wheel) { this.binoZoom = this.binoZoom ? 0 : 1; audio.zoom(); }
+    if (input.hit('KeyT')) this.tossDistraction();
+
+    // Selective fire-mode switch (`X` toggles Auto <-> Semi on AKM & MP5SD6)
+    if (input.hit('KeyX') && this.w.selectiveFire) {
+      if (this.semiOverride.has(this.w.id)) this.semiOverride.delete(this.w.id);
+      else this.semiOverride.add(this.w.id);
+      audio.weaponFoley('fireMode');
+      this.notify(`${this.w.shortName}: ${this.semiOverride.has(this.w.id) ? 'SEMI-AUTO (1-TAP PRECISION)' : 'FULL-AUTO'}`);
+    }
+
+    const wantAds = this.binoculars || this.w.melee
+      ? 0
+      : (input.mouseDown(2) && !this.player.sprinting && this.reloading <= 0 && !this.shellReload && !this.aimingGrenade && this.slashT <= 0 ? 1 : 0);
+    this.ads += (wantAds - this.ads) * Math.min(1, dt * (this.w.scoped ? 10 : 13));
+
+    // Variable zoom on SVD Dragunov PSO-1 Sniper Scope (`Wheel` while scoped!)
+    if (this.isScopedAiming && input.wheel) {
+      this.sniperZoom = this.sniperZoom ? 0 : 1;
+      audio.zoom();
+    }
+
     this.breathCd = Math.max(0, this.breathCd - dt);
-    const wantHold = this.ads > 0.5 && input.down('ShiftLeft') && !this.player.moving && this.breathCd <= 0;
-    if (wantHold) { this.holdT += dt; if (this.holdT > 4) { this.holdT = 0; this.breathCd = 2.5; this.gasp = true; } }
+    const shift = input.down('ShiftLeft') || input.down('ShiftRight');
+    const wantHold = this.ads > 0.5 && shift && !this.player.moving && this.breathCd <= 0;
+    if (wantHold) { this.holdT += dt; if (this.holdT > 4.5) { this.holdT = 0; this.breathCd = 2.4; this.gasp = true; } }
     else if (this.holdT > 0) { if (this.holdT > 1.5) this.gasp = true; this.holdT = 0; this.breathCd = 0.6; }
     this.holdingBreath = wantHold && this.holdT > 0;
-    // aim drift while aiming down sights: two slow sines, by stance, worse when out of breath, nearly still while holding breath
+
+    // Aim drift while aiming down sights / sniper scope
     {
-      const t = performance.now() / 1000, st = this.player.stance === 'prone' ? 0.3 : this.player.stance === 'crouch' ? 0.6 : 1;
-      const amp = 0.0042 * st * (1 + (1 - this.player.stamina) * 2.5) * (this.holdingBreath ? 0.12 : this.breathCd > 1 ? 1.8 : 1) * this.ads;
-      const dx = amp * (Math.sin(t * 0.83) * 0.7 + Math.sin(t * 1.9 + 1.3) * 0.3), dy = amp * (Math.cos(t * 0.71) * 0.6 + Math.sin(t * 2.3) * 0.4);
+      const t = performance.now() / 1000, st = this.player.stance === 'prone' ? 0.28 : this.player.stance === 'crouch' ? 0.58 : 1;
+      const scopeMul = this.w.scoped ? 1.45 : 1;
+      const amp = 0.004 * scopeMul * st * (1 + (1 - this.player.stamina) * 2.4) * (this.holdingBreath ? 0.06 : this.breathCd > 1 ? 1.75 : 1) * this.ads;
+      const dx = amp * (Math.sin(t * 0.83) * 0.7 + Math.sin(t * 1.9 + 1.3) * 0.3);
+      const dy = amp * (Math.cos(t * 0.71) * 0.6 + Math.sin(t * 2.3) * 0.4);
       this.player.yaw += dx - this.driftX; this.player.pitch += dy - this.driftY; this.driftX = dx; this.driftY = dy;
     }
 
-    const canShoot = !this.binoculars && !this.aimingGrenade && this.reloading <= 0 && this.switchT <= 0 && !this.player.sprinting;
     if (!this.binoculars) {
-      for (let i = 0; i < this.order.length; i++) if ((input.hit('Digit' + (i + 1)) || input.hit('Numpad' + (i + 1))) && this.cur !== i) {
-        if (this.owned.has(this.order[i].id)) this.equip(i); else this.notify(`No ${this.order[i].name.toLowerCase()} yet: open army crates or take a rifle from a downed guard`);
+      for (let i = 0; i < this.order.length; i++) {
+        if ((input.hit(DIGIT_CODES[i]) || input.hit(NUMPAD_CODES[i])) && this.cur !== i) {
+          if (this.owned.has(this.order[i].id)) this.equip(i);
+          else this.notify(`No ${this.order[i].name} yet — check weapon crates, armory, or downed snipers/guards`);
+        }
       }
-      if (input.wheel) { this.cycleWeapon(input.wheel > 0 ? 1 : -1); }
+      if (input.wheel && !this.isScopedAiming) this.cycleWeapon(input.wheel > 0 ? 1 : -1);
       if (input.hit('KeyR')) this.startReload();
       if (input.hit('KeyG') && this.grenades > 0) this.aimingGrenade = true;
     }
-    if (this.reloading > 0) { this.reloading -= dt; if (this.reloading <= 0) { const need = this.w.mag - this.a.mag, take = Math.min(need, this.a.reserve); this.a.mag += take; this.a.reserve -= take; audio.reload('bolt'); } }
-    if (canShoot && this.cooldown <= 0 && (this.w.auto ? input.mouseDown(0) : input.mouseHit(0))) { if (this.a.mag <= 0 && this.a.reserve > 0) this.startReload(); else if (this.a.mag <= 0) { this.cooldown = 0.3; audio.empty(); } else this.fire(input); }
 
-    // grenade aim + arc preview, throw on release
+    // Interruptible shotgun shell-by-shell reload when player clicks Fire with >=1 shell loaded!
+    if (this.shellReload && input.mouseHit(0) && this.a.mag > 0) {
+      this.shellReload = false;
+      this.resetRigPose(this.rig);
+    }
+
+    const canShoot = !this.binoculars && !this.aimingGrenade && this.reloading <= 0 && !this.shellReload && this.pumpT <= 0.08 && this.switchT <= 0 && !this.player.sprinting && this.slashT <= 0;
+    const isAuto = this.w.auto && !this.semiOverride.has(this.w.id);
+    if (canShoot && this.cooldown <= 0 && (isAuto ? input.mouseDown(0) : input.mouseHit(0))) {
+      if (this.w.melee) this.fire();
+      else if (this.a.mag <= 0 && this.a.reserve > 0) this.startReload();
+      else if (this.a.mag <= 0) { this.cooldown = 0.28; audio.empty(); }
+      else this.fire();
+    }
+
+    this.animatePhysicalWeapon(dt);
+
+    // Grenade trajectory arc preview & throw
     if (this.aimingGrenade) {
-      const dir = new THREE.Vector3(0, 0.25, -1).applyQuaternion(this.camera.quaternion).normalize();
-      const p = this.camera.position.clone().addScaledVector(dir, 0.5), v = dir.multiplyScalar(THROW_SPEED).add(new THREE.Vector3(0, 0.6, 0));
-      const pts = [p.clone()]; for (let i = 0; i < 60; i++) { stepGrenade(this.world, p, v, 1 / 30); pts.push(p.clone()); }
-      this.preview.geometry.setFromPoints(pts); this.preview.visible = true;
+      this.gDir.set(0, 0.25, -1).applyQuaternion(this.camera.quaternion).normalize();
+      this.gPos.copy(this.camera.position).addScaledVector(this.gDir, 0.5);
+      this.gVel.copy(this.gDir).multiplyScalar(THROW_SPEED); this.gVel.y += 0.6;
+      this.previewArr[0] = this.gPos.x; this.previewArr[1] = this.gPos.y; this.previewArr[2] = this.gPos.z;
+      for (let i = 1; i <= 60; i++) {
+        stepGrenade(this.world, this.gPos, this.gVel, 1 / 30);
+        const j = i * 3; this.previewArr[j] = this.gPos.x; this.previewArr[j + 1] = this.gPos.y; this.previewArr[j + 2] = this.gPos.z;
+      }
+      (this.preview.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      this.preview.visible = true;
       if (!input.down('KeyG')) { this.aimingGrenade = false; this.preview.visible = false; this.throwGrenade(); }
     } else this.preview.visible = false;
+
     for (let i = this.grenadeList.length - 1; i >= 0; i--) {
       const g = this.grenadeList[i]; g.t -= dt;
       stepGrenade(this.world, g.p, g.v, dt, () => { audio.bounce(); emitNoise(g.p, 15); }); g.mesh.position.copy(g.p);
       if (g.t <= 0) { this.explode(g); this.grenadeList.splice(i, 1); }
     }
+    for (let i = this.lureList.length - 1; i >= 0; i--) {
+      const l = this.lureList[i]; l.t -= dt;
+      stepGrenade(this.world, l.p, l.v, dt, () => {
+        if (l.bounces++ < 3) { audio.clink(l.p); if (l.bounces === 1) { emitNoise(l.p, 13); this.fx.sparks(l.p, new THREE.Vector3(0, 1, 0), 3); } }
+      }, 0.5);
+      l.mesh.position.copy(l.p); l.mesh.rotation.x += dt * 14; l.mesh.rotation.z += dt * 11;
+      if (l.t <= 0) { this.scene.remove(l.mesh); this.lureList.splice(i, 1); }
+    }
     for (let i = this.blast.length - 1; i >= 0; i--) {
-      const m = this.blast[i]; m.userData.t += dt; const t = m.userData.t; m.scale.setScalar(1 + t * 14); (m.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.9 - t * 2.5);
-      const l = m.children[0] as THREE.PointLight; if (l) l.intensity = Math.max(0, 60 - t * 150);
-      if (t > 0.4) { this.scene.remove(m); this.blast.splice(i, 1); }
+      const m = this.blast[i]; m.userData.t += dt; const t = m.userData.t; m.scale.setScalar(1 + t * 14);
+      (m.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.9 - t * 2.5);
+      if (t > 0.4) { this.scene.remove(m); (m.material as THREE.Material).dispose(); this.blast.splice(i, 1); }
     }
 
-    // camera zoom + sensitivity
-    const fov = this.binoculars ? 14 : THREE.MathUtils.lerp(this.baseFov, this.w.adsFov, this.ads);
-    if (Math.abs(this.camera.fov - fov) > 0.01) { this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 14); this.camera.updateProjectionMatrix(); }
-    this.player.sens = this.binoculars ? 0.15 : THREE.MathUtils.lerp(1, this.w.adsSens, this.ads);
+    // Camera zoom + mouse sensitivity (supports Binoculars 4x/8x AND SVD Dragunov PSO-1 Scope 4.5x/10x!)
+    const binoFov = this.binoZoom ? 9 : 18;
+    const sniperTargetFov = this.sniperZoom ? 7.4 : 16;
+    const targetAdsFov = this.w.scoped ? sniperTargetFov : this.w.adsFov;
+    const fov = (this.binoculars ? binoFov : THREE.MathUtils.lerp(this.baseFov, targetAdsFov, this.ads)) + (this.isScopedAiming || this.binoculars ? 0 : feel.fovOffset);
+    if (Math.abs(this.camera.fov - fov) > 0.01) {
+      this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 14);
+      this.camera.updateProjectionMatrix();
+    }
+    const adsSens = this.w.scoped ? (this.sniperZoom ? 0.095 : 0.19) : this.w.adsSens;
+    this.player.sens = this.binoculars ? (this.binoZoom ? 0.09 : 0.17) : THREE.MathUtils.lerp(1, adsSens, this.ads);
 
-    // view model pose
-    this.viewKick = Math.max(0, this.viewKick - dt * 0.6);
-    const m = this.models[this.w.id], hip = new THREE.Vector3(0.2, -0.2, -0.45), aim = new THREE.Vector3(0, this.w.id === 'rifle' ? -0.125 : -0.14, -0.4);
-    m.position.lerpVectors(hip, aim, this.ads); m.position.z += this.viewKick;
-    const swap = Math.max(0, this.switchT) / 0.35, rl = this.reloading > 0 ? Math.sin(Math.min(1, (1 - this.reloading / this.w.reloadTime)) * Math.PI) : 0;
-    m.position.y -= swap * 0.25 + rl * 0.2; m.rotation.x = this.viewKick * 2 + rl * 0.6; m.rotation.z = rl * 0.3;
-    // inertia: the gun lags behind fast turns; bob follows the stride (much less when aiming)
-    const k = Math.min(1, dt * 9), clamp = (v: number) => Math.max(-0.05, Math.min(0.05, v));
-    this.swayX += (clamp(-input.dx * 0.0008) - this.swayX) * k; this.swayY += (clamp(input.dy * 0.0008) - this.swayY) * k;
-    const moving = this.player.moving && !this.player.climbing; if (moving) this.bobT += dt * (this.player.sprinting ? 12.5 : this.player.stance === 'stand' ? 8.5 : 6);
-    const bamp = (moving ? (this.player.sprinting ? 0.022 : 0.01) : 0.0025) * (1 - this.ads * 0.85), still = 1 - this.ads * 0.7;
-    m.position.x += this.swayX * still + Math.cos(this.bobT) * bamp; m.position.y += this.swayY * still - Math.abs(Math.sin(this.bobT)) * bamp * 0.8 + (moving ? 0 : Math.sin(performance.now() / 900) * 0.002);
-    m.rotation.y = this.swayX * 1.6 * still; m.rotation.z += -this.swayX * 2.2 * still + Math.cos(this.bobT) * bamp * 1.5;
-    this.view.visible = !this.binoculars;
-    this.flashMesh.visible = this.flashT > 0; this.flashT -= dt;
-    this.flashMesh.position.set(m.position.x, m.position.y, m.position.z + m.userData.muzzleZ); this.flashMesh.rotation.z = Math.random() * 6;
-    this.muzzle.intensity = this.flashT > 0 ? 6 : 0; this.muzzle.position.copy(this.flashMesh.position);
-    this.rifleMixer?.update(dt);
+    // Binoculars & Sniper Scope rangefinder telemetry (uses cached DOM refs — zero per-frame DOM queries)
+    const scoped = this.isScopedAiming;
+    if ((this.binoculars || scoped) && this.onRecon) {
+      this.rDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+      const res = this.onRecon(this.camera.position, this.rDir, dt);
+      if (this.binoculars) {
+        if (this.binoInfoEl) setText(this.binoInfoEl, `${this.binoZoom ? '8.0×' : '4.0×'} · ${res.text}`);
+        if (this.binoLockEl) setStyle(this.binoLockEl, 'width', `${Math.round(res.lock * 100)}%`);
+      }
+      if (scoped) {
+        setText(this.scopeInfoEl, `PSO-1 · ${this.sniperZoom ? '10.0×' : '4.5×'} · ${res.text}${this.holdingBreath ? ' · LOCKED' : ' · [SHIFT] STEADY'}`);
+      }
+    } else if (this.binoLockEl) {
+      setStyle(this.binoLockEl, 'width', '0%');
+    }
+    setStyle(this.scopeEl, 'display', scoped ? 'block' : 'none');
+
+    // Viewmodel positioning, physical reload tilt, knife slash lunge, sway & bob
+    this.viewKick = Math.max(0, this.viewKick - dt * 0.55);
+    const r = this.rig, m = r.holder;
+    m.position.lerpVectors(this.hipV, r.aimPos, this.ads);
+    m.position.z += this.viewKick;
+    const swap = Math.max(0, this.switchT) / 0.3;
+    const slash = this.slashT > 0 ? Math.sin((1 - this.slashT / 0.36) * Math.PI) : 0;
+    if (this.slashT > 0) {
+      this.slashT = Math.max(0, this.slashT - dt);
+      if (this.w.id === 'knife') {
+        this.quickKnife.visible = false;
+        m.position.x -= slash * 0.19;
+        m.position.y += slash * 0.06;
+        m.position.z -= slash * 0.24;
+        r.gun.rotation.set(-0.35 + slash * 0.65, 0.25 - slash * 0.85, -0.35);
+      } else {
+        this.quickKnife.visible = this.slashT > 0;
+        this.quickKnife.position.set(0.14 - slash * 0.22, -0.18 + slash * 0.08, -0.32 - slash * 0.24);
+        this.quickKnife.rotation.set(-0.3 + slash * 0.5, 0.35 - slash * 0.8, -0.4);
+      }
+    } else {
+      this.quickKnife.visible = false;
+    }
+
+    m.position.y -= swap * 0.24 + (this.w.id !== 'knife' ? slash * 0.22 : 0);
+    m.rotation.x = this.viewKick * 1.85 - swap * 0.35;
+
+    const k = Math.min(1, dt * 9);
+    this.swayX += (clampSway(-input.dx * 0.0008) - this.swayX) * k;
+    this.swayY += (clampSway(input.dy * 0.0008) - this.swayY) * k;
+    const moving = this.player.moving && !this.player.climbing;
+    if (moving) this.bobT += dt * (this.player.sprinting ? 12.5 : this.player.stance === 'stand' ? 8.5 : 6);
+    const bamp = (moving ? (this.player.sprinting ? 0.022 : 0.01) : 0.0022) * (1 - this.ads * 0.94);
+    const still = 1 - this.ads * 0.9;
+    m.position.x += this.swayX * still + Math.cos(this.bobT) * bamp;
+    m.position.y += this.swayY * still - Math.abs(Math.sin(this.bobT)) * bamp * 0.8 + (moving ? 0 : Math.sin(performance.now() / 900) * 0.0018 * still);
+    m.rotation.y = this.swayX * 1.5 * still;
+    m.rotation.z = -this.swayX * 2.0 * still + Math.cos(this.bobT) * bamp * 1.5;
+
+    this.view.visible = !this.binoculars && !scoped;
+    this.flashMesh.visible = this.flashT > 0 && !this.w.melee;
+    this.flashT -= dt;
+    this.flashMesh.position.set(m.position.x, m.position.y, m.position.z + r.muzzleZ);
+    this.flashMesh.rotation.z = Math.random() * 6;
     this.fx.update(dt);
 
-    // HUD (cached writes: only touches the DOM when something changed)
-    this.spreadNow = this.binoculars ? 0 : this.currentSpread(input);
-    setText(this.hudEls.weapon, this.w.name);
-    setHTML(this.hudEls.ammo, `${this.a.mag}<small> / ${this.a.reserve}</small>`); this.hudEls.ammo.classList.toggle('empty', this.a.mag === 0);
-    setHTML(this.hudEls.slots, this.order.map((x, i) => `<span class="${i === this.cur ? 'cur' : this.owned.has(x.id) ? 'own' : ''}">${i + 1}</span>`).join(''));
-    setText(this.hudEls.nades, `GRENADES ${this.grenades}`);
-    this.hitMarkerT -= dt; setStyle(this.hudEls.hit, 'opacity', this.hitMarkerT > 0 ? '1' : '0');
+    // HUD updates (cached DOM writes)
+    this.spreadNow = this.binoculars || scoped ? 0 : this.currentSpread();
+    const modeSuffix = this.w.selectiveFire ? (this.semiOverride.has(this.w.id) ? ' · SEMI [X]' : ' · AUTO [X]') : this.w.scoped ? ' · SCOPE [RMB]' : '';
+    setText(this.hudEls.weapon, this.w.name + modeSuffix);
+    if (this.w.melee) {
+      setHTML(this.hudEls.ammo, `SILENT<small> BLADE</small>`);
+      this.hudEls.ammo.classList.remove('empty');
+    } else {
+      setHTML(this.hudEls.ammo, `${this.a.mag}<small> / ${this.a.reserve}</small>`);
+      this.hudEls.ammo.classList.toggle('empty', this.a.mag === 0);
+    }
+    if (this.slotsDirty) {
+      this.slotsDirty = false;
+      let html = '';
+      for (let i = 0; i < this.order.length; i++) {
+        const cls = i === this.cur ? 'cur' : this.owned.has(this.order[i].id) ? 'own' : '';
+        html += `<span class="${cls}">${i + 1}</span>`;
+      }
+      setHTML(this.hudEls.slots, html);
+    }
+    setText(this.hudEls.nades, this.lureCd > 0 ? `GRENADES ${this.grenades} · [T] LURE …` : `GRENADES ${this.grenades} · [T] LURE`);
+    this.hitMarkerT -= dt;
+    setStyle(this.hudEls.hit, 'opacity', this.hitMarkerT > 0 ? '1' : '0');
+    if (this.lastHitKind !== this.hitKind) { this.lastHitKind = this.hitKind; this.hudEls.hit.dataset.kind = this.hitKind; }
     setStyle(this.hudEls.binos, 'display', this.binoculars ? 'block' : 'none');
-    setStyle(this.hudEls.reload, 'display', this.reloading > 0 ? 'block' : 'none');
-    setStyle(this.hudEls.cross, 'opacity', this.ads > 0.5 || this.binoculars || this.aimingGrenade ? '0' : '1');
+    const isRel = this.reloading > 0 || this.shellReload;
+    setStyle(this.hudEls.reload, 'display', isRel ? 'block' : 'none');
+    if (isRel) setText(this.hudEls.reload, this.shellReload ? `LOADING SHELLS (${this.a.mag}/${this.w.mag})` : this.reloadDry ? 'CHAMBERING…' : 'TACTICAL RELOAD');
+    setStyle(this.hudEls.cross, 'opacity', this.ads > 0.65 || this.binoculars || scoped || this.aimingGrenade ? '0' : '1');
   }
 }
