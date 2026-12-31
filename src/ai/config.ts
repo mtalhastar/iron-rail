@@ -7,11 +7,12 @@ export let difficulty: Difficulty = q === 'easy' || q === 'hard' ? q : 'normal';
  * - Easy ("Operative"): forgiving stealth detection window, 5 Map Computer uplink saves, but gunfire is genuinely dangerous (~8 hits kill, not 42!).
  * - Normal ("Covert Strike"): sharp patrol reactions, 3 uplink saves, lethal 5-6 hit firefights, cover-flushing grenades.
  * - Hard ("IGI Commando"): razor-sharp 0.28s reactions, 4-hit lethal rifle bursts, 1 uplink save, fast detection.
+ * `squads` = 2-man barracks squads available for the WHOLE mission (never endless); `squadGap` = seconds between them.
  */
 const TABLE = {
-  easy:   { reaction: 0.62, hit10: 0.46, hit40: 0.16, dmg: 13, meter: 0.82, maxShooters: 3, saves: 5 },
-  normal: { reaction: 0.44, hit10: 0.58, hit40: 0.24, dmg: 18, meter: 1.08, maxShooters: 4, saves: 3 },
-  hard:   { reaction: 0.28, hit10: 0.72, hit40: 0.33, dmg: 25, meter: 1.48, maxShooters: 4, saves: 1 },
+  easy:   { reaction: 0.62, hit10: 0.46, hit40: 0.16, dmg: 13, meter: 0.82, maxShooters: 3, saves: 5, squads: 1, squadGap: 45 },
+  normal: { reaction: 0.44, hit10: 0.58, hit40: 0.24, dmg: 18, meter: 1.08, maxShooters: 4, saves: 3, squads: 2, squadGap: 34 },
+  hard:   { reaction: 0.28, hit10: 0.72, hit40: 0.33, dmg: 25, meter: 1.48, maxShooters: 4, saves: 1, squads: 4, squadGap: 26 },
 };
 
 /** Live tuning values; guards read these every tick, so changing difficulty applies immediately. */

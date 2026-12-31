@@ -32,6 +32,7 @@ export class AIDirector {
   onGuardDeath?: (g: Guard) => void;
   onAlarm?: () => void;
   onAlarmClear?: () => void;
+  onReinforcementsCut?: (why: 'cameras' | 'panels') => void;
   onAlarmRunner?: (panelLabel: string) => void;
   onEnemyGrenade?: () => void;
   onDetonate?: (pos: THREE.Vector3, radius: number, maxDmg: number) => void;
@@ -41,6 +42,13 @@ export class AIDirector {
 
   private reinforced = false;
   private barracksWaveCd = 24;
+  /** Barracks squads sent so far this mission (capped by DIFF.squads). */
+  private squadsSent = 0;
+  /** No more reinforcements: every camera or every alarm box is out. */
+  reinforcementsCut = false;
+  /** Quiet spell after an alarm is shut off, so it cannot be re-raised the same second. */
+  private rearmCd = 0;
+  get squadsLeft() { return this.reinforcementsCut ? 0 : Math.max(0, DIFF.squads - this.squadsSent); }
   private runnerDispatchCd = 0;
   private enemyGrenades: EnemyGrenade[] = [];
   private campAnchor = new THREE.Vector3();
@@ -113,7 +121,7 @@ export class AIDirector {
 
   /** Dispatch a nearby non-posted alert guard to physically sprint to an IGI wall alarm switch! */
   private tryDispatchAlarmRunner(nearPos: THREE.Vector3) {
-    if (this.alarm || this.alarmDisabled || this.runnerDispatchCd > 0) return;
+    if (this.alarm || this.alarmDisabled || this.rearmCd > 0 || this.runnerDispatchCd > 0) return;
     for (let i = 0; i < this.guards.length; i++) {
       const g = this.guards[i];
       if (!g.dead && g.alarmTarget && !g.alarmTarget.sabotaged) return;
@@ -136,20 +144,20 @@ export class AIDirector {
   }
 
   raiseAlarm() {
-    if (this.alarmDisabled) return;
+    if (this.alarmDisabled || this.rearmCd > 0) return;
     if (!this.alarm) {
-      this.alarm = true; this.alarmTimer = 75; this.alarmsRaised++;
+      this.alarm = true; this.alarmTimer = 50; this.alarmsRaised++;
       this.barracksWaveCd = 16;
       this.alarmKlaxonCd = 0;
       this.onAlarm?.();
     } else {
-      this.alarmTimer = 75;
+      this.alarmTimer = Math.max(this.alarmTimer, 25);
     }
     for (const g of this.guards) {
       g.alarmTarget = null;
-      g.receiveIntel(this.player.pos);
+      if (g.pos.distanceToSquared(this.player.pos) < 85 * 85) g.receiveIntel(this.player.pos);
     }
-    if (!this.reinforced) {
+    if (!this.reinforced && !this.reinforcementsCut) {
       this.reinforced = true;
       for (const s of this.reinforcementSpawns) {
         const g = this.addGuard(s);
@@ -160,12 +168,24 @@ export class AIDirector {
 
   silenceAlarm() {
     if (!this.alarm) return;
-    this.alarm = false; this.alarmTimer = 0;
+    this.alarm = false; this.alarmTimer = 0; this.rearmCd = 20;
     for (const g of this.guards) {
       g.alarmTarget = null;
       if (!g.dead && g.state === 'search') { g.awareness = 35; }
     }
     this.onAlarmClear?.();
+  }
+
+  /** A wall box was broken (shot or sabotaged): kills a live alarm; with every box gone the alarm can never sound again. */
+  onPanelBroken() {
+    this.silenceAlarm();
+    if (this.alarmPanels.length && this.alarmPanels.every(p => p.sabotaged)) { this.alarmDisabled = true; this.cutReinforcements('panels'); }
+  }
+  private cutReinforcements(why: 'cameras' | 'panels') {
+    if (this.reinforcementsCut) return;
+    this.reinforcementsCut = true;
+    this.silenceAlarm();
+    this.onReinforcementsCut?.(why);
   }
 
   /** Serializable snapshot for IGI 2 Map Computer Tactical Uplink Save / Restore! */
@@ -175,6 +195,7 @@ export class AIDirector {
       alarmsRaised: this.alarmsRaised,
       alarmTimer: this.alarmTimer,
       reinforced: this.reinforced,
+      squadsSent: this.squadsSent, reinforcementsCut: this.reinforcementsCut, alarmDisabled: this.alarmDisabled,
       takedowns: this.takedowns,
       camerasDisabled: this.cameras.map(c => ({ disabled: c.disabled, destroyed: c.destroyed, tagged: c.tagged })),
       panelsSabotaged: this.alarmPanels.map(p => p.sabotaged),
@@ -196,6 +217,7 @@ export class AIDirector {
 
     this.alarm = s.alarm; this.alarmsRaised = s.alarmsRaised; this.alarmTimer = s.alarmTimer;
     this.reinforced = s.reinforced; this.takedowns = s.takedowns;
+    this.squadsSent = s.squadsSent; this.reinforcementsCut = s.reinforcementsCut; this.alarmDisabled = s.alarmDisabled; this.rearmCd = 0;
     s.camerasDisabled.forEach((cs, i) => {
       const cam = this.cameras[i];
       if (!cam) return;
@@ -230,7 +252,7 @@ export class AIDirector {
     for (const eg of this.enemyGrenades) this.scene.remove(eg.mesh);
     this.enemyGrenades.length = 0;
     this.alarm = false; this.alarmTimer = 0; this.alarmsRaised = 0;
-    this.reinforced = false; this.takedowns = 0; this.waveGuards.clear();
+    this.reinforced = false; this.squadsSent = 0; this.reinforcementsCut = false; this.alarmDisabled = false; this.rearmCd = 0; this.takedowns = 0; this.waveGuards.clear();
     this.barracksWaveCd = 24; this.runnerDispatchCd = 0; this.campTime = 0; this.enemyNadeCd = 0;
     this.shareT.clear(); this.lastNoise = performance.now();
     for (const gd of guardDefs) this.addGuard({ ...gd, role: gd.role ?? 'guard' });
@@ -427,6 +449,7 @@ export class AIDirector {
   update(dt: number, camPos?: THREE.Vector3, frustum?: THREE.Frustum) {
     const now = performance.now(), pPos = this.player.pos;
     this.runnerDispatchCd = Math.max(0, this.runnerDispatchCd - dt);
+    this.rearmCd = Math.max(0, this.rearmCd - dt);
 
     this.noiseBuf.length = 0;
     for (let i = 0; i < noises.length; i++) if (noises[i].time > this.lastNoise) this.noiseBuf.push(noises[i]);
@@ -468,9 +491,8 @@ export class AIDirector {
     for (let i = 0; i < this.guards.length; i++) {
       const g = this.guards[i];
       if (g.dead) { g.animate(dt, camPos, frustum); continue; }
-      const dist = g.pos.distanceTo(pPos), interval = g.state === 'combat' || g.alarmTarget || dist < 62 ? 0 : 0.2;
-      g.tick += dt;
-      if (g.tick >= interval) {
+      const dist = g.pos.distanceTo(pPos);
+      {
         if (g.state !== 'combat') {
           for (let j = 0; j < this.noiseBuf.length; j++) {
             const e = this.noiseBuf[j];
@@ -485,13 +507,13 @@ export class AIDirector {
           }
           if (stepR && dist < stepR) g.hear(pPos);
         }
-        g.update(g.tick, this.ctx, this.guards, this.onAlarmFn, this.shareFn, this.coverFn, this.tokenFreeFn, this.canPathFn, this.onBodyFn);
-        g.tick = 0;
+        g.update(dt, this.ctx, this.guards, this.onAlarmFn, this.shareFn, this.coverFn, this.tokenFreeFn, this.canPathFn, this.onBodyFn);
       }
       g.animate(dt, camPos, frustum);
     }
 
     for (let i = 0; i < this.cameras.length; i++) this.cameras[i].update(dt, this.ctx, this.onAlarmFn);
+    if (!this.reinforcementsCut && this.cameras.length && this.cameras.every(c => c.disabled)) this.cutReinforcements('cameras');
 
     // Update enemy cover-flushing frag grenades
     this.tryEnemyFlushGrenade(dt, anyCombat, anySeeing);
@@ -509,7 +531,7 @@ export class AIDirector {
 
     // Active Compound Alarm: spatialized dual-horn klaxons from nearest intact speaker pole + periodic Barracks squad waves!
     if (this.alarm) {
-      if (anySeeing) this.alarmTimer = 75;
+      if (anySeeing) this.alarmTimer = Math.max(this.alarmTimer, 25);
       else {
         this.alarmTimer -= dt;
         if (this.alarmTimer <= 0) {
@@ -523,10 +545,10 @@ export class AIDirector {
         audio.klaxonAt(nearestPanel?.sirenPos);
         this.alarmKlaxonCd = 1.45;
       }
-      // Barracks doors deploy a 2-man patrol squad every 26 seconds UNTIL the player deactivates an Alarm Panel!
+      // Barracks send a limited number of 2-man squads per mission; breaking a box or the cameras stops them
       this.barracksWaveCd -= dt;
-      if (this.barracksWaveCd <= 0) {
-        this.barracksWaveCd = 26;
+      if (this.barracksWaveCd <= 0 && this.squadsLeft > 0) {
+        this.barracksWaveCd = DIFF.squadGap; this.squadsSent++;
         for (const g of this.waveGuards) if (g.dead) this.waveGuards.delete(g);
         if (this.waveGuards.size < this.MAX_WAVE_ALIVE - 1) {
           for (let k = 0; k < 2; k++) {

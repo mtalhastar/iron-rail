@@ -168,6 +168,15 @@ class AudioBus {
     }
   }
 
+  /** Suppressed marksman rifle: heavy muffled thump and gas hiss, bolt clack, faint downrange crack. No boom, no yard echo. */
+  sniperSuppressed(v = 1, pan = 0) {
+    this.noise(0.13, 1500, 0.9, 0.42 * v, 'bandpass', 380, pan, 0, 0.1);
+    this.tone(118, 0.085, 0.34 * v, 'triangle', 44, 0, pan);
+    this.noise(0.022, 5200, 1.8, 0.1 * v, 'bandpass', 2600, pan, 0.012, 0.18);
+    this.noise(0.035, 4300, 2.4, 0.13 * v, 'bandpass', 2700, pan, 0.06);
+    this.tone(1650, 0.022, 0.05 * v, 'triangle', 1050, 0.066, pan);
+  }
+
   /** Supersonic whip-crack + Doppler whiz when an enemy bullet passes near the player's head. */
   bulletWhiz(pan = 0, closeness = 0.7) {
     const v = Math.max(0.08, Math.min(1, closeness));

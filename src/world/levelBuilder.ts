@@ -5,6 +5,8 @@ import { Batch } from './batch';
 import { buildProp, type PropDef, type GlowDef } from './props';
 import { material, materialBatched, tex, waterNormal, type TexName } from './textures';
 import { addShadowZone, lampSpots, searchlightSpots } from './lighting';
+import { isTouch } from '../core/render';
+import { buildGrass, groundDetail } from '../core/atmosphere';
 import { AlarmPanel, PhysicalDoor, TacticalStaticBatch, Zipline, type AlarmPanelDef, type ZiplineDef } from './tacticalProps';
 import { penetrableColliders } from '../weapons/weaponSystem';
 import type { WeaponId } from '../weapons/defs';
@@ -142,13 +144,16 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * w / m, uv.getY(i) * d / m);
   };
   const groundMatCache = new Map<string, THREE.MeshStandardMaterial>();
+  const ragged = (t: TexName) => t === 'dirt' || t === 'grass' || t === 'gravel';
   const flat = (t: TexName, x: number, z: number, w: number, d: number, y: number, color = 0xffffff, layer = 0) => {
     const g = new THREE.PlaneGeometry(w, d); planeUV(g, w, d, (tex(t).userData.meters as number) || 2); g.rotateX(-Math.PI / 2);
+    g.setAttribute('aHalf', new THREE.Float32BufferAttribute([w / 2, d / 2, w / 2, d / 2, w / 2, d / 2, w / 2, d / 2], 2));
     const key = `${t}|${color}|${layer}`;
     let mat = groundMatCache.get(key);
     if (!mat) {
       mat = material(t, color, 1, 0).clone();
       mat.polygonOffset = true; mat.polygonOffsetFactor = -layer; mat.polygonOffsetUnits = -layer * 4;
+      groundDetail(mat, t === 'asphalt' ? 0.85 : t === 'gravel' || t === 'dirt' ? 0.6 : 0, layer > 0 && ragged(t));
       groundMatCache.set(key, mat);
     }
     const m = new THREE.Mesh(g, mat); m.position.set(x, y, z); m.receiveShadow = true; m.renderOrder = layer;
@@ -164,6 +169,12 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
   const order = level.ground.map((g, i) => ({ g, i })).sort((a, b) => a.g.y - b.g.y || a.i - b.i);
   order.forEach(({ g }, rank) => flat(g.tex, g.x, g.z, g.w, g.d, g.y + rank * 0.004, g.color ?? 0xffffff, rank + 1));
 
+  const grass = buildGrass(isTouch ? 0 : 9000, 165, 90, (x, z) => {
+    if (z > 86 || (Math.abs(x) < 101.5 && Math.abs(z) < 71.5)) return false;
+    return !level.ground.some(g => g.tex !== 'grass' && Math.abs(x - g.x) < g.w / 2 + 0.6 && Math.abs(z - g.z) < g.d / 2 + 0.6);
+  }, (x, z) => (Math.abs(z) < 30 && x > -152 && x < -112 ? Math.max(0, 2 - Math.tan(0.12) * (x + 132)) : 0));
+  scene.add(grass.mesh);
+
   // sea
   const seaNorm = waterNormal();
   const sea = new THREE.Mesh(
@@ -177,15 +188,27 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
   for (let i = 0; i < 26; i++) {
     const a = (i / 26) * Math.PI * 2 + Math.sin(i * 7) * 0.1, r = 560 + (i % 3) * 40;
     if (Math.sin(a) > 0.55) continue;
-    const hg = new THREE.SphereGeometry(130 + (i % 4) * 40, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2)
-      .scale(1, 0.32 + (i % 5) * 0.06, 1).rotateY(i).translate(Math.cos(a) * r, -4, Math.sin(a) * r);
+    const R = 130 + (i % 4) * 40, hg = new THREE.SphereGeometry(R, 56, 18, 0, Math.PI * 2, 0, Math.PI / 2);
+    // Ridges and gullies, then grass-to-rock colour by height
+    const hp = hg.attributes.position, hc = new Float32Array(hp.count * 3);
+    for (let v = 0; v < hp.count; v++) {
+      const x = hp.getX(v), y = hp.getY(v), z = hp.getZ(v), th = Math.atan2(z, x), up = y / R;
+      const ridge = Math.abs(Math.sin(th * 5 + i + up * 2)) * 0.55 + Math.abs(Math.sin(th * 13 + i * 3 + up * 5)) * 0.28 + Math.sin(th * 29 + up * 17 + i) * 0.09;
+      const k = 1 - ridge * 0.24 * (0.35 + up * 0.65);
+      hp.setXYZ(v, x * k, y * k, z * k);
+      const rock = THREE.MathUtils.clamp((up - 0.35) * 1.5 + ridge * 0.35, 0, 1), sh = 0.85 + ridge * 0.3;
+      hc[v * 3] = (0.075 + rock * 0.085) * sh; hc[v * 3 + 1] = (0.1 + rock * 0.045) * sh; hc[v * 3 + 2] = (0.05 + rock * 0.055) * sh;
+    }
+    hg.setAttribute('color', new THREE.BufferAttribute(hc, 3));
+    hg.scale(1, 0.32 + (i % 5) * 0.06, 1).rotateY(i).translate(Math.cos(a) * r, -4, Math.sin(a) * r);
+    hg.computeVertexNormals();
     hillGeos.push(hg);
   }
   if (hillGeos.length) {
     const mergedHills = mergeGeometries(hillGeos, false);
     for (const hg of hillGeos) hg.dispose();
     if (mergedHills) {
-      const hm = new THREE.Mesh(mergedHills, new THREE.MeshStandardMaterial({ color: 0x23302a, roughness: 1, flatShading: true }));
+      const hm = new THREE.Mesh(mergedHills, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, envMapIntensity: 0.4 }));
       hm.matrixAutoUpdate = false; scene.add(hm);
     }
   }
@@ -418,12 +441,12 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
   let glowInst: THREE.InstancedMesh | undefined;
   const glowPos: THREE.Vector3[] = [], glowScale: number[] = [];
   if (glows.length) {
-    const gMat = new THREE.MeshBasicMaterial({ map: gtex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.6, fog: false });
+    const gMat = new THREE.MeshBasicMaterial({ map: gtex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.42, fog: false });
     glowInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), gMat, glows.length);
     glowInst.frustumCulled = false;
     const c = new THREE.Color(), m4 = new THREE.Matrix4();
     glows.forEach((g, i) => {
-      const p = new THREE.Vector3(g.x, g.y, g.z); glowPos.push(p); glowScale.push(g.size);
+      const p = new THREE.Vector3(g.x, g.y, g.z); glowPos.push(p); g.size *= 0.6; glowScale.push(g.size);
       c.setHex(g.color).multiplyScalar(Math.min(1.2, g.intensity));
       glowInst!.setColorAt(i, c);
       m4.makeScale(g.size, g.size, g.size).setPosition(p);
@@ -451,6 +474,7 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
       for (const ap of alarmPanels) ap.reset();
     },
     update(t: number, dt: number, camera?: THREE.Camera, alarmActive = false, guards?: { dead: boolean; pos: THREE.Vector3 }[]) {
+      grass.time.value = t;
       seaNorm.offset.set(t * 0.018, Math.sin(t * 0.35) * 0.015 - t * 0.025);
       for (let i = 0; i < doors.length; i++) doors[i].update(dt, guards, camera?.position);
       for (let i = 0; i < alarmPanels.length; i++) alarmPanels[i].updateVisual(t, alarmActive);

@@ -31,7 +31,7 @@ const WEAPON_LABELS: Record<string, string> = {
   smg: 'MP5SD6 SUPPRESSED SMG',
   rifle: 'AKM ASSAULT RIFLE',
   shotgun: 'SPAS-12 SHOTGUN',
-  sniper: 'SVD DRAGUNOV SNIPER',
+  sniper: 'DRAGUNOV SD (SUPPRESSED)',
 };
 
 /** Army crates (interact with F or click) and role-specific weapons dropped by downed enemies. */

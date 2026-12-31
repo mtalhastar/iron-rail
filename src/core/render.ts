@@ -17,7 +17,10 @@ import {
   SMAAPreset,
   BlendFunction,
 } from 'postprocessing';
+// @ts-expect-error n8ao ships no types
+import { N8AOPostPass } from 'n8ao';
 import { audio } from './audio';
+import { SUN_DIR, tameSky } from './atmosphere';
 
 export type Quality = 'low' | 'medium' | 'high' | 'ultra';
 export type UpscaleMode = 'auto' | 'quality' | 'native';
@@ -245,27 +248,31 @@ export class Renderer {
   setup(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.scene = scene; this.camera = camera;
     const sky = new Sky(); sky.scale.setScalar(750); scene.add(sky);
+    tameSky(sky.material, 5.5);
     const u = sky.material.uniforms;
-    u.turbidity.value = 6.5; u.rayleigh.value = 2.3; u.mieCoefficient.value = 0.01; u.mieDirectionalG.value = 0.86;
-    const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(85.5), THREE.MathUtils.degToRad(235));
+    u.turbidity.value = 3.6; u.rayleigh.value = 2.5; u.mieCoefficient.value = 0.0032; u.mieDirectionalG.value = 0.8;
+    const sunDir = SUN_DIR;
     u.sunPosition.value.copy(sunDir);
 
     const pm = new THREE.PMREMGenerator(this.gl), envScene = new THREE.Scene(), envSky = new Sky();
     envSky.scale.setScalar(750);
-    Object.assign(envSky.material.uniforms.turbidity, { value: 6.5 });
-    Object.assign(envSky.material.uniforms.rayleigh, { value: 2.3 });
-    Object.assign(envSky.material.uniforms.mieCoefficient, { value: 0.01 });
-    Object.assign(envSky.material.uniforms.mieDirectionalG, { value: 0.86 });
+    Object.assign(envSky.material.uniforms.turbidity, { value: 3.6 });
+    Object.assign(envSky.material.uniforms.rayleigh, { value: 2.5 });
+    Object.assign(envSky.material.uniforms.mieCoefficient, { value: 0.0032 });
+    Object.assign(envSky.material.uniforms.mieDirectionalG, { value: 0.8 });
     envSky.material.uniforms.sunPosition.value.copy(sunDir);
+    tameSky(envSky.material, 2.6);
     envScene.add(envSky);
     scene.environment = pm.fromScene(envScene, 0, 0.1, 1000).texture;
     scene.environmentIntensity = 0.96;
     pm.dispose(); envSky.geometry.dispose(); envSky.material.dispose();
 
-    scene.fog = new THREE.FogExp2(0x8c705c, 0.0033);
+    scene.fog = new THREE.FogExp2(0x8a7f84, 0.0026);
     scene.background = null;
-    scene.add(new THREE.HemisphereLight(0x9bb8dc, 0x4c4238, 1.88));
-    this.sun = new THREE.DirectionalLight(0xffa85e, 2.75);
+    scene.add(new THREE.HemisphereLight(0xb4bfdc, 0x74604a, 1.5));
+    // Cool sky bounce from opposite the sun: keeps shaded walls readable instead of black
+    const fill = new THREE.DirectionalLight(0x9aaede, 0.7); fill.position.set(-sunDir.x, 0.55, -sunDir.z); scene.add(fill);
+    this.sun = new THREE.DirectionalLight(0xffa35c, 4.8);
     this.sunOffset.copy(sunDir).multiplyScalar(120);
     this.sun.castShadow = true;
     Object.assign(this.sun.shadow.camera, { left: -50, right: 50, top: 50, bottom: -50, near: 1, far: 280 });
@@ -348,8 +355,8 @@ export class Renderer {
     const q = this.quality;
     this.resScale = this.upscaleMode === 'quality' ? 0.85 : 1.0;
     this.drsAcc = 0; this.drsGrace = 2.5;
-    const mapSz = q === 'ultra' ? 2048 : q === 'high' ? 1536 : q === 'medium' ? 1024 : 512;
-    const span = q === 'ultra' ? 54 : q === 'high' ? 48 : q === 'medium' ? 44 : 38;
+    const mapSz = q === 'ultra' ? 3072 : q === 'high' ? 2048 : q === 'medium' ? 1024 : 512;
+    const span = q === 'ultra' ? 72 : q === 'high' ? 62 : q === 'medium' ? 46 : 38;
     this.sun.shadow.mapSize.set(mapSz, mapSz);
     Object.assign(this.sun.shadow.camera, { left: -span, right: span, top: span, bottom: -span });
     this.sun.shadow.camera.updateProjectionMatrix();
@@ -357,7 +364,7 @@ export class Renderer {
     this.gl.shadowMap.needsUpdate = true;
     if (this.dust) this.dust.visible = q !== 'low';
     this.gl.toneMapping = q === 'low' ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
-    this.gl.toneMappingExposure = 0.98;
+    this.gl.toneMappingExposure = 0.84;
     this.rebuildLightPool();
     this.composer?.dispose(); this.composer = undefined;
     this.postFx = undefined;
@@ -367,6 +374,13 @@ export class Renderer {
       this.composer = new EffectComposer(this.gl, { frameBufferType: THREE.HalfFloatType, multisampling: 0 });
       this.composer.addPass(new RenderPass(this.scene, this.camera));
 
+      // Ambient occlusion grounds props, crates and guards; half-res on High keeps it cheap
+      if ((q === 'ultra' || q === 'high') && !isTouch) {
+        const ao = new N8AOPostPass(this.scene, this.camera, innerWidth, innerHeight);
+        Object.assign(ao.configuration, { aoRadius: 1.6, distanceFalloff: 0.7, intensity: 2.4, halfRes: q === 'high', depthAwareUpsampling: true, gammaCorrection: false });
+        ao.setQualityMode(q === 'ultra' ? 'Medium' : 'Performance');
+        this.composer.addPass(ao);
+      }
       if ((q === 'ultra' || q === 'high') && !isTouch) {
         const smaa = new SMAAEffect({ preset: q === 'ultra' ? SMAAPreset.ULTRA : SMAAPreset.HIGH });
         this.composer.addPass(new EffectPass(this.camera, smaa));
@@ -376,8 +390,8 @@ export class Renderer {
       const fx: any[] = [this.postFx];
       if (q === 'ultra' || q === 'high') {
         fx.push(new BloomEffect({
-          intensity: q === 'ultra' ? 0.48 : 0.38,
-          luminanceThreshold: 1.22,
+          intensity: q === 'ultra' ? 0.42 : 0.34,
+          luminanceThreshold: 1.35,
           luminanceSmoothing: 0.25,
           mipmapBlur: true,
           resolutionScale: 0.5,
@@ -518,7 +532,7 @@ export class Renderer {
       this.hasPrevCam = true;
 
       const effScale = this.upscaleMode === 'quality' ? 0.85 : this.resScale;
-      const sharp = this.quality === 'ultra' ? (effScale < 0.98 ? 0.92 : 0.72) : (effScale < 0.98 ? 0.82 : 0.62);
+      const sharp = this.quality === 'ultra' ? (effScale < 0.98 ? 0.6 : 0.34) : (effScale < 0.98 ? 0.55 : 0.3);
       const pr = this.gl.getPixelRatio();
       this.postFx.setParams(mx, my, radial, sharp, this.thermalBlend, innerWidth * pr, innerHeight * pr);
     }

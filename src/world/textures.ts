@@ -86,7 +86,7 @@ function make(size: number, painter: Painter, repeatMeters = 2, normalStrength =
   const c = mk(), b = mk(), g = c.getContext('2d')!, bg = b.getContext('2d')!, n = fbm(size, 5, 4);
   painter(g, n, size, bg);
   const t = new THREE.CanvasTexture(c);
-  const nt = heightToNormal(b, normalStrength);
+  const nt = heightToNormal(b, normalStrength * 0.55);
   const rt = makeRoughMap(b, roughRange[0], roughRange[1], puddle);
   t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = maxAniso;
   t.colorSpace = THREE.SRGBColorSpace;
@@ -139,11 +139,12 @@ export function tex(name: TexName): THREE.Texture {
       for (let i = 0; i < 6; i++) { g.beginPath(); let x = rnd() * s, y = rnd() * s; g.moveTo(x, y); for (let k = 0; k < 8; k++) { x += (rnd() - 0.5) * 44; y += (rnd() - 0.2) * 34; g.lineTo(x, y); } g.stroke(); }
     }, 3, 2.5, [0.74, 0.96], false],
     gravel: [(g, n, s, b) => {
-      noisePaint([106, 100, 92], 84, 1.4)(g, n, s, b);
-      for (let i = 0; i < 3200; i++) {
-        const x = rnd() * s, y = rnd() * s, d = 1.6 + rnd() * 3.2, v = (72 + rnd() * 102) | 0;
-        g.fillStyle = `rgb(${v},${v - 4},${v - 10})`; g.fillRect(x, y, d, d * 0.85);
-        b.fillStyle = `rgb(${Math.min(255, v + 48)},${Math.min(255, v + 48)},${Math.min(255, v + 48)})`; b.fillRect(x, y, d, d * 0.85);
+      noisePaint([106, 100, 92], 58, 0.4)(g, n, s, b);
+      for (let i = 0; i < 6500; i++) {
+        const x = rnd() * s, y = rnd() * s, d = 1.4 + rnd() * 2.9, v = (70 + rnd() * 92) | 0, h = Math.min(255, v + 60), a = rnd() * 3.14;
+        g.fillStyle = 'rgba(30,27,24,0.4)'; g.beginPath(); g.ellipse(x + 0.8, y + 1, d, d * 0.75, a, 0, 6.3); g.fill();
+        g.fillStyle = `rgb(${v},${v - 4},${v - 11})`; g.beginPath(); g.ellipse(x, y, d, d * 0.72, a, 0, 6.3); g.fill();
+        b.fillStyle = `rgb(${h},${h},${h})`; b.beginPath(); b.ellipse(x, y, d, d * 0.72, a, 0, 6.3); b.fill();
       }
     }, 3.5, 3.0, [0.82, 0.99]],
     asphalt: [(g, n, s, b) => {
@@ -155,18 +156,13 @@ export function tex(name: TexName): THREE.Texture {
     metal: [(g, n, s, b) => {
       // Crisp industrial corrugated steel with sharp trapezoidal ribs, horizontal weld seams, rivets & weathered grime
       noisePaint([122, 126, 130], 34, 0.42)(g, n, s, b);
-      const step = 16;
+      const step = 32;
       for (let p = 0; p < s; p += step) {
-        g.fillStyle = 'rgba(255,255,255,0.12)'; g.fillRect(p, 0, 2, s);
-        g.fillStyle = 'rgba(255,255,255,0.04)'; g.fillRect(p + 2, 0, 5, s);
-        g.fillStyle = 'rgba(0,0,0,0.24)'; g.fillRect(p + 7, 0, 2, s);
-        g.fillStyle = 'rgba(0,0,0,0.14)'; g.fillRect(p + 9, 0, 5, s);
-        g.fillStyle = 'rgba(255,255,255,0.06)'; g.fillRect(p + 14, 0, 2, s);
-
-        b.fillStyle = '#e8e8e8'; b.fillRect(p, 0, 7, s);
-        b.fillStyle = '#828282'; b.fillRect(p + 7, 0, 2, s);
-        b.fillStyle = '#242424'; b.fillRect(p + 9, 0, 5, s);
-        b.fillStyle = '#909090'; b.fillRect(p + 14, 0, 2, s);
+        // Soft trapezoid rib: gradients instead of 2 px lines, which shimmered into moire at distance
+        const cg = g.createLinearGradient(p, 0, p + step, 0), bg = b.createLinearGradient(p, 0, p + step, 0);
+        cg.addColorStop(0, 'rgba(255,255,255,0.10)'); cg.addColorStop(0.4, 'rgba(255,255,255,0.05)'); cg.addColorStop(0.55, 'rgba(0,0,0,0.2)'); cg.addColorStop(0.85, 'rgba(0,0,0,0.12)'); cg.addColorStop(1, 'rgba(255,255,255,0.08)');
+        bg.addColorStop(0, '#d8d8d8'); bg.addColorStop(0.4, '#d8d8d8'); bg.addColorStop(0.56, '#404040'); bg.addColorStop(0.84, '#404040'); bg.addColorStop(1, '#d8d8d8');
+        g.fillStyle = cg; g.fillRect(p, 0, step, s); b.fillStyle = bg; b.fillRect(p, 0, step, s);
       }
       // Horizontal panel seam + bolt rivets + subtle rust/grime streaks
       for (const sy of [0, s >> 1]) {
@@ -185,12 +181,13 @@ export function tex(name: TexName): THREE.Texture {
       }
     }, 2, 2.8, [0.58, 0.88]],
     rust: [(g, n, s, b) => {
-      noisePaint([112, 62, 34], 84, 1.15)(g, n, s, b);
+      noisePaint([112, 62, 34], 84, 0.45)(g, n, s, b);
       for (let i = 0; i < 320; i++) {
-        const x = rnd() * s, y = rnd() * s, r = 2 + rnd() * 14;
-        g.fillStyle = `rgba(${(48 + rnd() * 64) | 0},${(20 + rnd() * 24) | 0},10,0.32)`;
-        g.beginPath(); g.arc(x, y, r, 0, 6.3); g.fill();
-        b.fillStyle = 'rgba(30,30,30,0.35)'; b.beginPath(); b.arc(x, y, r * 0.7, 0, 6.3); b.fill();
+        // Flaked paint: small irregular chips and run-down streaks
+        const x = rnd() * s, y = rnd() * s, r = 1 + rnd() * 4;
+        g.fillStyle = `rgba(${(48 + rnd() * 64) | 0},${(20 + rnd() * 24) | 0},10,0.3)`;
+        g.beginPath(); for (let k = 0; k < 7; k++) g.lineTo(x + Math.cos(k * 0.9) * r * (0.5 + rnd()), y + Math.sin(k * 0.9) * r * (0.5 + rnd())); g.fill();
+        if (i % 4 === 0) g.fillRect(x, y, 1 + rnd() * 2, 10 + rnd() * 50);
       }
     }, 2, 2.9, [0.62, 0.96]],
     brick: [(g, n, s, b) => {

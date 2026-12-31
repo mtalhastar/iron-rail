@@ -93,6 +93,7 @@ async function boot() {
     hud.feed('FUEL BARREL DETONATED', 'warn');
   });
   built.registerAlarmPanels(registry, (panel, byShot) => {
+    ai.onPanelBroken();
     hud.feed(byShot ? `ALARM BOX SHOT OUT · ${panel.def.label}` : `ALARM SABOTAGED · ${panel.def.label}`, 'good');
   });
 
@@ -117,8 +118,9 @@ async function boot() {
   };
   ai.onShoot = from => rend.flash(from, 0xffaa55, 6.5, 13, 0.05);
   ai.onGuardDeath = g => pickups.drop(g.pos, 30, g.role);
-  ai.onAlarm = () => { hud.feed('COMPOUND ALARM · DEACTIVATE AT WALL PANEL!', 'danger'); player.addShake(0.2); };
+  ai.onAlarm = () => { hud.feed('COMPOUND ALARM · BREAK ANY ALARM BOX TO STOP IT', 'danger'); player.addShake(0.2); };
   ai.onAlarmClear = () => hud.feed('ALARM DEACTIVATED', 'good');
+  ai.onReinforcementsCut = why => hud.feed(why === 'cameras' ? 'CAMERAS DOWN · NO MORE REINFORCEMENTS' : 'ALARM NETWORK DEAD · NO MORE REINFORCEMENTS', 'good');
   ai.onAlarmRunner = lbl => hud.feed(`HOSTILE SPRINTING TO ALARM (${lbl})!`, 'danger');
   ai.onEnemyGrenade = () => hud.feed('INCOMING FRAG GRENADE — MOVE!', 'danger');
   ai.onDetonate = (pos, radius, maxDmg) => weapons.detonateAt(pos, radius, maxDmg);
@@ -347,7 +349,7 @@ async function boot() {
   const editor = new Editor(level, showMenu);
   addEventListener('keydown', e => {
     if (e.code === 'KeyV') ai.toggleDebug();
-    if (e.code === 'KeyK') ai.cameras.forEach(c => c.disable());
+    if (import.meta.env.DEV && e.code === 'KeyK') ai.cameras.forEach(c => c.disable());
     if (e.code === 'KeyO') { toast(`Graphics: ${rend.cycleQuality()}`); paintQ(); }
     if (e.code === 'KeyN' && input.locked && player.health > 0 && !mission.won) {
       if (!rend.toggleThermal()) toast('Thermal battery depleted — recharging…');
@@ -557,7 +559,7 @@ async function boot() {
     const vigPeak = feel.reduceFlash ? 0.34 : 0.72;
     setStyle(vig, 'opacity', Math.min(vigPeak, Math.max(vigT * 1.4, player.health < 35 ? 0.32 : 0)).toFixed(2));
     setStyle(alarmEl, 'display', ai.alarm ? 'block' : 'none');
-    if (ai.alarm) setText(alarmEl, `COMPOUND ALARM · DEACTIVATE AT WALL PANEL · ${Math.max(1, Math.ceil(ai.alarmTimer))}s`);
+    if (ai.alarm) setText(alarmEl, `ALARM ${Math.max(1, Math.ceil(ai.alarmTimer))}s · BREAK AN ALARM BOX · ${ai.squadsLeft ? `${ai.squadsLeft} SQUAD${ai.squadsLeft > 1 ? 'S' : ''} LEFT` : 'NO REINFORCEMENTS'}`);
 
     const showTherm = rend.thermal || rend.thermalBattery < 0.99;
     setStyle(thermBadge, 'display', showTherm ? 'block' : 'none');

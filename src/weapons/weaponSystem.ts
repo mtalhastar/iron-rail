@@ -114,7 +114,12 @@ export class WeaponSystem {
   setFov(v: number) { this.baseFov = Math.max(60, Math.min(100, Math.round(v))); localStorage.ironRailFov = String(this.baseFov); }
 
   // Zero-alloc scratch vectors
-  private hipV = new THREE.Vector3(0.2, -0.2, -0.44);
+  /** Hip pose per gun: long guns sit closer and lower so the stock stays off screen. */
+  private hipV = new THREE.Vector3(0.17, -0.19, -0.42);
+  private static readonly HIP: Partial<Record<WeaponId, [number, number, number]>> = {
+    smg: [0.155, -0.19, -0.34], rifle: [0.155, -0.2, -0.32], shotgun: [0.155, -0.185, -0.32], sniper: [0.16, -0.215, -0.3],
+  };
+  private aimDot!: THREE.Mesh;
   private rRight = new THREE.Vector3(); private rUp = new THREE.Vector3(); private rDir = new THREE.Vector3();
   private hitPt = new THREE.Vector3(); private hitN = new THREE.Vector3(); private muzWorld = new THREE.Vector3();
   private gDir = new THREE.Vector3(); private gPos = new THREE.Vector3(); private gVel = new THREE.Vector3();
@@ -141,9 +146,18 @@ export class WeaponSystem {
     };
     for (const [id, r] of Object.entries(this.rigs)) {
       const glb = assets.weapons[id as WeaponId];
-      if (glb) attachGlbWeaponToRig(r, id, glb);
+      if (glb) attachGlbWeaponToRig(r, id, glb, scene.environment);
       r.holder.position.copy(this.hipV);
       this.view.add(r.holder);
+    }
+    {
+      const c = document.createElement('canvas'); c.width = c.height = 64;
+      const g = c.getContext('2d')!, gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+      gr.addColorStop(0, 'rgba(255,190,170,1)'); gr.addColorStop(0.22, 'rgba(255,50,30,1)'); gr.addColorStop(0.42, 'rgba(255,30,15,0.28)'); gr.addColorStop(1, 'rgba(255,20,10,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+      this.aimDot = new THREE.Mesh(new THREE.PlaneGeometry(0.011, 0.011), new THREE.MeshBasicMaterial({ map: t, transparent: true, depthTest: false, depthWrite: false, fog: false }));
+      this.aimDot.position.z = -0.5; this.aimDot.renderOrder = 60; this.aimDot.visible = false; this.view.add(this.aimDot);
     }
     this.quickKnife = buildKnife(); this.quickKnife.visible = false; this.quickKnife.scale.setScalar(1.25); this.view.add(this.quickKnife);
 
@@ -247,6 +261,8 @@ export class WeaponSystem {
   private equip(i: number, instant = false) {
     if (i < 0 || i >= this.order.length || !this.owned.has(this.order[i].id)) return;
     this.cur = i;
+    const hip = WeaponSystem.HIP[this.w.id] ?? [0.17, -0.19, -0.42];
+    this.hipV.set(hip[0], hip[1], hip[2]);
     this.slotsDirty = true;
     this.reloading = 0; this.reloadStage = 0; this.shellReload = false; this.pumpT = 0; this.boltSnapT = 0;
     this.kickVelZ = 0; this.kickPitch = 0; this.kickVelP = 0; this.kickRoll = 0;
@@ -435,7 +451,7 @@ export class WeaponSystem {
     if (w.id === 'pistol') audio.pistolSuppressed();
     else if (w.id === 'smg') { audio.pistolSuppressed(); audio.smg(0.28); } // MP5SD6 subsonic integral suppressor bark!
     else if (w.id === 'deagle') audio.sniper(0.78);
-    else if (w.id === 'sniper') audio.sniper(1.0);
+    else if (w.id === 'sniper') audio.sniperSuppressed();
     else if (w.id === 'shotgun') { audio.shotgun(); this.pumpT = 0.56; this.pumpSoundStage = 0; }
     else audio.rifle(w.sound);
 
@@ -446,7 +462,7 @@ export class WeaponSystem {
     this.rRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
     this.rUp.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
     const r = this.rig, m = r.holder;
-    this.muzWorld.set(m.position.x, m.position.y, m.position.z + r.muzzleZ).applyMatrix4(this.camera.matrixWorld);
+    this.muzWorld.set(m.position.x, m.position.y + r.muzzleY, m.position.z + r.muzzleZ).applyMatrix4(this.camera.matrixWorld);
 
     // Eject spinning brass casing (shotgun ejects when pump racks back!)
     if (w.id !== 'shotgun') {
@@ -457,7 +473,7 @@ export class WeaponSystem {
     let anyHit = false, bestHit: 'none' | 'body' | 'head' | 'kill' = 'none', surfaceImpact = false;
     this.shotHits.clear();
     const pellets = w.pellets ?? 1;
-    const suppressed = w.id === 'pistol' || w.id === 'smg';
+    const suppressed = !!w.suppressed;
 
     for (let i = 0; i < pellets; i++) {
       this.rDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
@@ -567,9 +583,12 @@ export class WeaponSystem {
     this.kickRoll += (Math.random() - 0.5) * (w.id === 'rifle' || w.id === 'smg' ? 0.09 : 0.14);
 
     // Crisp tactile camera & FOV punch via GameFeel (no oversized polygonal smoke sphere blocking viewmodel!)
-    if (w.id === 'shotgun' || w.id === 'sniper') {
+    if (w.id === 'shotgun') {
       this.onShake?.(0.18);
-      feel.punchFov(w.id === 'shotgun' ? 2.4 : 1.9);
+      feel.punchFov(2.4);
+    } else if (w.id === 'sniper') {
+      this.onShake?.(0.09);
+      feel.punchFov(1.1);
     } else if (w.id === 'deagle') {
       this.onShake?.(0.13);
       feel.punchFov(1.5);
@@ -1005,7 +1024,8 @@ export class WeaponSystem {
     this.kickRoll *= Math.exp(-16 * sdt);
 
     const r = this.rig, m = r.holder;
-    m.position.lerpVectors(this.hipV, r.aimPos, this.ads);
+    const adsK = this.ads > 0.995 ? 1 : this.ads;
+    m.position.lerpVectors(this.hipV, r.aimPos, adsK);
     m.position.z += this.viewKick * (1 - this.ads * 0.35);
     m.position.y += this.kickPitch * 0.055 * (1 - this.ads * 0.55);
     const swap = Math.max(0, this.switchT) / 0.3;
@@ -1042,6 +1062,9 @@ export class WeaponSystem {
     m.rotation.y = this.swayX * 1.5 * still;
     m.rotation.z = -this.swayX * 2.0 * still + Math.cos(this.bobT) * bamp * 1.5 + this.kickRoll;
 
+    // Collimated dot: sits on the bullet path whatever the gun is doing, like a real reflex sight
+    this.aimDot.visible = !!r.reflex && this.ads > 0.8;
+    if (this.aimDot.visible) (this.aimDot.material as THREE.MeshBasicMaterial).opacity = Math.min(1, (this.ads - 0.8) * 6);
     this.view.visible = !this.binoculars && !scoped;
     this.flashGroup.visible = this.flashT > 0 && !this.w.melee && !scoped;
     this.flashT -= dt;

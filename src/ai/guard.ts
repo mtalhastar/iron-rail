@@ -71,13 +71,13 @@ export class Guard implements Hittable {
   private searchIdx = 0; private searchCount = 0;
   private heardBuf = new THREE.Vector3();
   private walkPhase = 0; private flash = 0; private shootCd = 0;
-  private hitFlashT = 0; private hitFlinchT = 0; private fallT = 0; private deathSide = 1; private diedHeadshot = false; private animAcc = 0;
+  private hitFlashT = 0; private hitFlinchT = 0; private fallT = 0; private deathSide = 1; private diedHeadshot = false;
   private legL!: THREE.Mesh; private legR!: THREE.Mesh; private armR!: THREE.Mesh; private armL!: THREE.Mesh; private torso!: THREE.Mesh;
   private rig?: Rig; private aim = 0;
   private contactShadow: THREE.Mesh;
   private icon: THREE.Sprite; private tracer: THREE.Line; private tracerArr = new Float32Array(6); private tracerT = 0;
   private sniperLaser?: THREE.Line; private sniperLaserArr?: Float32Array; private sniperGlint?: THREE.Sprite;
-  heardPos: THREE.Vector3 | null = null; reportedBody = new Set<number>(); tick = 0;
+  heardPos: THREE.Vector3 | null = null; reportedBody = new Set<number>(); private senseT = Math.random() * 0.2;
   readonly route: THREE.Vector3[]; private mat: THREE.MeshStandardMaterial;
   readonly isHead = (hitY: number) => hitY >= this.pos.y + 1.42;
 
@@ -309,7 +309,10 @@ export class Guard implements Hittable {
     const eye = this.eye;
 
     // ---- perception
-    this.sees = canSee(ctx, eye, this.yaw, VISION.fov, this.range, this.collider);
+    // Far guards think at 5 Hz but still move every frame; throttling the whole update made them visibly stutter
+    const far = toP > 62 && this.state !== 'combat' && !this.alarmTarget;
+    const sense = !far || (this.senseT += dt) >= 0.2;
+    if (sense) { this.senseT = 0; this.sees = canSee(ctx, eye, this.yaw, VISION.fov, this.range, this.collider); }
     if (this.state === 'combat') {
       this.sees = this.sees || (toP < 6 && canSee(ctx, eye, Math.atan2(-(p.pos.x - this.pos.x), -(p.pos.z - this.pos.z)), 360, 6, this.collider));
     }
@@ -341,7 +344,7 @@ export class Guard implements Hittable {
     }
 
     // ---- discover unhidden dead bodies (triggers search + physical alarm runner!)
-    for (let i = 0; i < others.length; i++) {
+    if (sense) for (let i = 0; i < others.length; i++) {
       const o = others[i];
       if (!o.dead || o.bodyHidden || this.reportedBody.has(o.id) || this.state === 'combat') continue;
       if (o.pos.distanceToSquared(this.pos) >= 25 * 25) continue;
@@ -527,7 +530,7 @@ export class Guard implements Hittable {
     if (this.mag <= 0) this.reload = 2.7;
     const dx = this.pos.x - p.pos.x, dz = this.pos.z - p.pos.z;
     const pan = d > 0.5 ? THREE.MathUtils.clamp(((dx * Math.cos(p.yaw) - dz * Math.sin(p.yaw)) / d) * 0.8, -0.9, 0.9) : 0;
-    audio.sniper(Math.max(0.28, 0.92 - d / 160), pan);
+    audio.sniperSuppressed(Math.max(0.45, 1.1 - d / 160), pan);
 
     let hit = THREE.MathUtils.lerp(0.76, 0.42, THREE.MathUtils.clamp((d - 15) / 65, 0, 1)) * (DIFF.hit10 / 0.55);
     const sp = Math.hypot(p.vel.x, p.vel.z);
@@ -632,21 +635,15 @@ export class Guard implements Hittable {
     this.lastFoot = foot;
 
     if (this.rig) {
-      let stepDt = dt;
+      const stepDt = dt;
       if (camPos) {
         const d2 = this.pos.distanceToSquared(camPos);
-        const maxVis = this.role === 'sniper' ? 210 : 125;
+        const maxVis = 210; // whole yard: the sniper scope sees this far
         const inView = !frustum || frustum.containsPoint(this.eye);
         const vis = d2 < maxVis * maxVis && (inView || d2 < 16 * 16);
         this.mesh.visible = vis;
         this.rig.setShadow(vis && d2 < 54 * 54);
         if (!vis) return;
-        const interval = d2 > 62 * 62 ? 0.083 : 0;
-        if (interval > 0) {
-          this.animAcc += dt;
-          if (this.animAcc < interval) return;
-          stepDt = this.animAcc; this.animAcc = 0;
-        } else this.animAcc = 0;
       }
       const run = this.state === 'combat' || this.state === 'search' || !!this.alarmTarget;
       this.rig.play(moving ? (run ? 'run' : 'walk') : 'idle', moving ? (run ? this.speed / 4.2 : this.speed / 1.5) : 1);

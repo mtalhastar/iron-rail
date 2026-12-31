@@ -55,6 +55,8 @@ export interface ArticulatedWeaponRig {
   muzzleZ: number;
   muzzleY: number;
   isGlb?: boolean;
+  /** Reflex optics get a collimated dot drawn on the true aim axis while aiming. */
+  reflex?: boolean;
 }
 
 function outline(pts: P[], path: THREE.Path) {
@@ -376,14 +378,20 @@ const GLB_WEAPON_SPECS: Record<string, {
   length: number; gripZFrac: number; barrelYFrac: number;
   rightPos: [number, number, number]; leftPos: [number, number, number];
   aimYOffset?: number; aimZ?: number; rot?: [number, number, number];
+  /** Force the 180 deg turn when the muzzle auto-detector guesses wrong. */
+  flip?: boolean;
+  /** Sights fitted on top of the model: `y` = sight line, `rear`/`front` = z, `base` = top of the gun there. All in holder metres. */
+  sight?: { kind: 'iron' | 'ring' | 'reflex'; y: number; base: number; rear: number; front?: number; frontBase?: number };
+  /** Bolt-on suppressor: radius and length, ends 4 cm past the model's muzzle. */
+  can?: [number, number];
 }> = {
   knife:   { length: 0.31, gripZFrac: 0.30, barrelYFrac: 0.50, rightPos: [0.008, -0.015, 0.02], leftPos: [-0.095, -0.065, -0.02], aimZ: -0.34, rot: [0.35, -0.22, 0.14] },
-  pistol:  { length: 0.35, gripZFrac: 0.24, barrelYFrac: 0.74, rightPos: [0.012, -0.062, -0.014], leftPos: [-0.014, -0.072, -0.022], aimYOffset: 0.022, aimZ: -0.35 },
-  deagle:  { length: 0.29, gripZFrac: 0.24, barrelYFrac: 0.72, rightPos: [0.012, -0.066, -0.012], leftPos: [-0.014, -0.076, -0.02], aimYOffset: 0.026, aimZ: -0.34 },
-  smg:     { length: 0.64, gripZFrac: 0.38, barrelYFrac: 0.70, rightPos: [0.014, -0.056, -0.005], leftPos: [-0.016, -0.028, -0.24], aimYOffset: 0.032, aimZ: -0.32 },
-  rifle:   { length: 0.88, gripZFrac: 0.39, barrelYFrac: 0.68, rightPos: [0.014, -0.058, -0.005], leftPos: [-0.016, -0.026, -0.34], aimYOffset: 0.036, aimZ: -0.31 },
-  shotgun: { length: 0.94, gripZFrac: 0.37, barrelYFrac: 0.72, rightPos: [0.014, -0.056, -0.002], leftPos: [-0.016, -0.024, -0.38], aimYOffset: 0.032, aimZ: -0.32 },
-  sniper:  { length: 1.14, gripZFrac: 0.38, barrelYFrac: 0.62, rightPos: [0.014, -0.056, -0.002], leftPos: [-0.016, -0.022, -0.40], aimYOffset: 0.068, aimZ: -0.24 },
+  pistol:  { length: 0.35, gripZFrac: 0.24, barrelYFrac: 0.74, rightPos: [0.012, -0.062, -0.014], leftPos: [-0.014, -0.072, -0.022], aimZ: -0.33, sight: { kind: 'iron', y: 0.055, base: 0.038, rear: 0.036, front: -0.15, frontBase: 0.038 } },
+  deagle:  { length: 0.29, gripZFrac: 0.24, barrelYFrac: 0.72, rightPos: [0.012, -0.066, -0.012], leftPos: [-0.014, -0.076, -0.02], aimZ: -0.32, sight: { kind: 'iron', y: 0.046, base: 0.029, rear: 0.022, front: -0.2, frontBase: 0.029 } },
+  smg:     { length: 0.64, gripZFrac: 0.38, barrelYFrac: 0.70, rightPos: [0.014, -0.056, -0.005], leftPos: [-0.016, -0.028, -0.24], aimZ: -0.13, sight: { kind: 'reflex', y: 0.09, base: 0.043, rear: -0.1 } },
+  rifle:   { length: 0.88, gripZFrac: 0.39, barrelYFrac: 0.68, rightPos: [0.014, -0.058, -0.005], leftPos: [-0.016, -0.026, -0.34], aimZ: -0.13, sight: { kind: 'reflex', y: 0.115, base: 0.069, rear: -0.09 } },
+  shotgun: { length: 0.94, gripZFrac: 0.37, barrelYFrac: 0.72, rightPos: [0.014, -0.056, -0.002], leftPos: [-0.016, -0.024, -0.38], aimZ: -0.25, sight: { kind: 'ring', y: 0.07, base: 0.05, rear: -0.02, front: -0.57, frontBase: 0.05 } },
+  sniper:  { length: 1.14, gripZFrac: 0.28, barrelYFrac: 0.65, rightPos: [0.014, -0.066, -0.002], leftPos: [-0.016, -0.03, -0.42], aimYOffset: 0.09, aimZ: -0.12, flip: true, can: [0.019, 0.24] },
 };
 
 /**
@@ -413,11 +421,55 @@ function detectMuzzleAtPlusZ(root: THREE.Object3D, minZ: number, maxZ: number): 
   return posH < negH; // true => thinner muzzle end is currently at +Z, so rotate 180 deg around Y!
 }
 
+/** Low-gloss sight metal: dark on purpose so the sight picture reads against bright sky. */
+const SIGHT_MAT = new THREE.MeshStandardMaterial({ color: 0x0d0f11, roughness: 0.72, metalness: 0.25, envMapIntensity: 0.35 });
+const GLASS_MAT = new THREE.MeshBasicMaterial({ color: 0x9fd0ff, transparent: true, opacity: 0.07, depthWrite: false, side: THREE.DoubleSide });
+
+/** Build sights whose line of sight is exactly (x 0, y `s.y`), so aiming puts them on the bullet path for every gun. */
+function buildSights(s: NonNullable<(typeof GLB_WEAPON_SPECS)[string]['sight']>): THREE.Group {
+  const g = new THREE.Group();
+  const post = (x: number, w: number, y0: number, y1: number, z: number, d: number, mat: THREE.Material = SIGHT_MAT) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, y1 - y0, d), mat); m.position.set(x, (y0 + y1) / 2, z); g.add(m);
+  };
+  if (s.kind === 'reflex') {
+    const w = 0.048, h = 0.04, rim = new THREE.Shape(), hole = new THREE.Path();
+    const rr = (p: THREE.Path, hw: number, hh: number, r: number) => {
+      p.moveTo(-hw + r, -hh); p.lineTo(hw - r, -hh); p.quadraticCurveTo(hw, -hh, hw, -hh + r); p.lineTo(hw, hh - r); p.quadraticCurveTo(hw, hh, hw - r, hh);
+      p.lineTo(-hw + r, hh); p.quadraticCurveTo(-hw, hh, -hw, hh - r); p.lineTo(-hw, -hh + r); p.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
+    };
+    rr(rim, w / 2 + 0.0028, h / 2 + 0.0028, 0.011); rr(hole, w / 2, h / 2, 0.009); rim.holes.push(hole);
+    const frame = new THREE.Mesh(new THREE.ExtrudeGeometry(rim, { depth: 0.02, bevelEnabled: true, bevelSize: 0.0008, bevelThickness: 0.0008, bevelSegments: 2, curveSegments: 8 }), SIGHT_MAT);
+    frame.position.set(0, s.y, s.rear - 0.01); g.add(frame);
+    const glass = new THREE.Mesh(new THREE.PlaneGeometry(w, h), GLASS_MAT); glass.position.set(0, s.y, s.rear); g.add(glass);
+    const by = s.y - h / 2 - 0.002;
+    post(0, 0.015, s.base - 0.012, by, s.rear + 0.005, 0.07);
+    post(0.019, 0.008, by - 0.012, by - 0.002, s.rear + 0.012, 0.016);
+    return g;
+  }
+  const fz = s.front!, fb = s.frontBase!;
+  if (s.kind === 'ring') {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.0105, 0.0019, 10, 28), SIGHT_MAT); ring.position.set(0, s.y, s.rear); g.add(ring);
+    post(0, 0.009, s.base - 0.006, s.y - 0.0105, s.rear, 0.02);
+    post(0, 0.0034, fb - 0.004, s.y, fz, 0.008);
+    const bead = new THREE.Mesh(new THREE.SphereGeometry(0.0026, 12, 8), MAT.amberDot); bead.position.set(0, s.y - 0.001, fz + 0.005); g.add(bead);
+    return g;
+  }
+  // Notch + post: tops level with the sight line, three tritium dots
+  post(0, 0.021, s.base - 0.004, s.y - 0.0075, s.rear, 0.009);
+  for (const x of [-0.0068, 0.0068]) {
+    post(x, 0.0074, s.y - 0.008, s.y, s.rear, 0.009);
+    g.add(dot(x, s.y - 0.0036, -(s.rear + 0.0048), 0.0011));
+  }
+  post(0, 0.0036, fb - 0.004, s.y, fz, 0.007);
+  g.add(dot(0, s.y - 0.003, -(fz + 0.0038), 0.0014));
+  return g;
+}
+
 /**
  * Upgrade an `ArticulatedWeaponRig` with a loaded full 3D PBR `.glb` weapon mesh while preserving
  * realistic human hands, physical reload magazine/shell extraction, recoil, and muzzle flash anchors.
  */
-export function attachGlbWeaponToRig(rig: ArticulatedWeaponRig, id: string, glbScene: THREE.Group) {
+export function attachGlbWeaponToRig(rig: ArticulatedWeaponRig, id: string, glbScene: THREE.Group, env: THREE.Texture | null = null) {
   const spec = GLB_WEAPON_SPECS[id];
   if (!spec) return;
 
@@ -432,8 +484,11 @@ export function attachGlbWeaponToRig(rig: ArticulatedWeaponRig, id: string, glbS
     for (const mat of mats) {
       const std = mat as THREE.MeshStandardMaterial;
       if (std && std.isMeshStandardMaterial) {
-        std.envMapIntensity = 1.15;
-        std.roughness = Math.min(0.88, Math.max(0.24, std.roughness || 0.45));
+        // Parkerised gunmetal, not chrome: the dusk sky is very bright in the env map
+        std.envMap = env; // envMapIntensity only counts for a material's own env map
+        std.envMapIntensity = 0.42;
+        std.metalness = Math.min(0.62, std.metalness);
+        std.roughness = Math.min(1, Math.max(0.9, std.roughness || 0.9));
       }
     }
   });
@@ -451,7 +506,7 @@ export function attachGlbWeaponToRig(rig: ArticulatedWeaponRig, id: string, glbS
     rawBox.setFromObject(wrap);
     rawSize.copy(rawBox.getSize(new THREE.Vector3()));
   }
-  if (detectMuzzleAtPlusZ(wrap, rawBox.min.z, rawBox.max.z)) {
+  if (detectMuzzleAtPlusZ(wrap, rawBox.min.z, rawBox.max.z) !== !!spec.flip) {
     model.rotation.y += Math.PI;
     wrap.updateMatrixWorld(true);
     rawBox.setFromObject(wrap);
@@ -498,7 +553,18 @@ export function attachGlbWeaponToRig(rig: ArticulatedWeaponRig, id: string, glbS
   // finalBox is already in rig.holder space (scaled by rig.gun.scale) — do not double-scale!
   rig.muzzleZ = finalBox.min.z;
   rig.muzzleY = finalBox.min.y + (finalBox.max.y - finalBox.min.y) * Math.min(0.86, spec.barrelYFrac + 0.08);
-  const sightY = spec.aimYOffset ?? (finalBox.max.y * 0.85);
+  if (spec.can) {
+    const [cr, cl] = spec.can, z1 = finalBox.min.z - 0.04;
+    const can = new THREE.Mesh(new THREE.CylinderGeometry(cr, cr, cl, 24).rotateX(Math.PI / 2), SIGHT_MAT);
+    can.position.set(0, 0.004, z1 + cl / 2); rig.holder.add(can);
+    for (let i = 0; i < 5; i++) {
+      const band = new THREE.Mesh(new THREE.TorusGeometry(cr, 0.0012, 6, 24), SIGHT_MAT); band.position.set(0, 0.004, z1 + 0.02 + i * 0.045); rig.holder.add(band);
+    }
+    rig.muzzleZ = z1; rig.muzzleY = 0.004;
+  }
+  if (spec.sight) { const sg = buildSights(spec.sight); sg.scale.setScalar(1 / gunScale); rig.gun.add(sg); }
+  rig.reflex = spec.sight?.kind === 'reflex';
+  const sightY = spec.sight?.y ?? spec.aimYOffset ?? (finalBox.max.y * 0.85);
   rig.aimPos.set(0, -sightY, spec.aimZ ?? rig.aimPos.z);
 }
 

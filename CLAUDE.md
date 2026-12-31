@@ -40,13 +40,18 @@ Build plan and phase checklist: [PLAN.md](PLAN.md). Read it before picking up "n
 - Guns, soldiers and dummies must not look like boxes: use `gunModels.ts` helpers (`slab` = rounded outline extruded with bevel, `tube`, `ridged` lathe). Every gun points down -Z, bore on y = 0, `userData.muzzleU` = muzzle distance.
 - Ground layers in the level JSON are flat planes a few mm apart. `levelBuilder.ts` gives each its own height (rank x 1.5 mm) and polygon offset; keep that when adding ground patches or they z-fight (flicker).
 - Desktop uses `logarithmicDepthBuffer`; touch devices do not (too slow on mobile GPUs) and rely on the polygon offsets.
+- Aiming: every gun's sight line is `GLB_WEAPON_SPECS[id].sight.y` in `gunModels.ts` (measured from the GLB, holder metres); `buildSights` fits iron / ring / reflex sights on it and `aimPos` centres it on the camera. Never tune `aimPos` by eye. Reflex dots are drawn on the true aim axis (`aimDot`). `flip: true` overrides the muzzle auto-detector (needed for sniper.glb).
+- Suppressed guns set `suppressed` in `defs.ts` (sound, flash, impact noise); `noise` is still the guard hearing radius.
+- Alarm: `DIFF.squads` caps barracks squads for the whole mission. Breaking any box stops a live alarm (20 s before it can be raised again); all cameras or all boxes down = `reinforcementsCut`; all boxes = `alarmDisabled`. The timed END-hack waves in `mission.ts` are separate and finite.
+- Guards move and animate every frame at any distance. Only perception is throttled when far (`senseT`); throttling `Guard.update` itself makes them stutter.
+- `core/atmosphere.ts` overrides three's fog chunks (height haze + sun glow), caps sky HDR (`tameSky`), and holds ground detail and grass. `envMapIntensity` only works on materials with their own `envMap`. High/Ultra add N8AO (about 3 ms at 720p on Apple GPU).
 - Scope rules from the plan: models < 20k tris, 1K to 2K textures, CC0 assets preferred. Extras go to a "Mission 2" list rather than this mission.
 
 ## Testing without a GPU
 Headless Chromium works with `--use-angle=swiftshader --enable-unsafe-swiftshader` (Playwright with a cached `chromium_headless_shell`). Pointer lock is unavailable there: hide `#menu`, set `__game.input.locked = true` to run the player and weapons, or leave it false and move `__game.camera` by hand for still shots (AI only updates while locked). Mobile emulation (`isMobile`, `hasTouch`) turns on the touch controls. Swiftshader's depth buffer is more precise than real GPUs, so z-fighting does not reproduce there; check flicker on real hardware.
 
 ## Controls (desktop)
-WASD, Shift sprint, C crouch, Z prone, Space jump, Q/E lean, LMB fire, RMB aim, R reload, 1-4 / numpad / mouse wheel weapons, hold G grenade, F or click to open crates, B binoculars, M map, O graphics quality, F3 fps counter, F2 editor, V AI debug paths, K disable cameras (debug), Esc pause.
+WASD, Shift sprint, C crouch, Z prone, Space jump, Q/E lean, LMB fire, RMB aim, R reload, 1-4 / numpad / mouse wheel weapons, hold G grenade, F or click to open crates, B binoculars, M map, O graphics quality, F3 fps counter, F2 editor, V AI debug paths, K disable cameras (dev builds only), Esc pause.
 
 ## Status
 See PLAN.md. Open items: AI tuning (needs play-testing), real audio samples (sounds are synthesized), biggest download is rapier-compat with inlined wasm (~4.3 MB, 1.7 MB gzip) - switching to non-compat `@dimforge/rapier3d` + a wasm plugin would cut it; soldier.glb (2.1 MB) could be meshopt/webp-compressed with gltf-transform (MeshoptDecoder in the loader). vite.config splits three/rapier into their own cached chunks; vercel.json sets cache headers.

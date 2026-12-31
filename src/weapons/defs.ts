@@ -35,6 +35,8 @@ export interface WeaponDef {
   moveMul: number;
   /** True for magnified optical sniper scope (opens illuminated PSO-1 reticle with variable 4.5x / 10x zoom). */
   scoped?: boolean;
+  /** Integral suppressor: thwip report, tiny flash, quiet impacts. `noise` still sets how far guards hear it. */
+  suppressed?: boolean;
   len: number;
   sound: number;
 }
@@ -48,37 +50,37 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
   pistol: {
     id: 'pistol', name: 'Glock 17 SD (Suppressed)', shortName: 'G17 SD', damage: 34, bodyCap: 34, rpm: 320, auto: false,
     mag: 12, plusOne: true, reserve: 48, reloadTime: 1.7, tacReloadMul: 0.76,
-    spread: 0.01, adsSpread: 0.22, recoil: 0.011, noise: 7.5, range: 125,
-    adsFov: 62, adsSens: 0.7, penetration: 0, moveMul: 1.0, len: 0.32, sound: 0,
+    spread: 0.01, adsSpread: 0.22, recoil: 0.011, noise: 7.5, range: 125, suppressed: true,
+    adsFov: 56, adsSens: 0.7, penetration: 0, moveMul: 1.0, len: 0.32, sound: 0,
   },
   deagle: {
     id: 'deagle', name: 'Desert Eagle .50 AE', shortName: 'DEAGLE .50', damage: 58, bodyCap: 58, rpm: 175, auto: false,
     mag: 7, plusOne: true, reserve: 28, reloadTime: 1.95, tacReloadMul: 0.78,
     spread: 0.014, adsSpread: 0.2, recoil: 0.044, noise: 86, range: 170,
-    adsFov: 58, adsSens: 0.65, penetration: 1, moveMul: 0.98, len: 0.34, sound: 1.15,
+    adsFov: 54, adsSens: 0.65, penetration: 1, moveMul: 0.98, len: 0.34, sound: 1.15,
   },
   smg: {
     id: 'smg', name: 'MP5SD6 Suppressed SMG', shortName: 'MP5SD6', damage: 28, bodyCap: 28, rpm: 820, auto: true, selectiveFire: true,
     mag: 30, plusOne: true, reserve: 90, reloadTime: 1.9, tacReloadMul: 0.76,
-    spread: 0.024, adsSpread: 0.32, recoil: 0.0095, noise: 15, range: 155,
-    adsFov: 57, adsSens: 0.68, penetration: 0.4, moveMul: 0.97, len: 0.54, sound: 0.25,
+    spread: 0.024, adsSpread: 0.32, recoil: 0.0095, noise: 15, range: 155, suppressed: true,
+    adsFov: 50, adsSens: 0.68, penetration: 0.4, moveMul: 0.97, len: 0.54, sound: 0.25,
   },
   rifle: {
     id: 'rifle', name: 'AKM 7.62 Assault Rifle', shortName: 'AKM', damage: 36, bodyCap: 36, rpm: 620, auto: true, selectiveFire: true,
     mag: 30, plusOne: true, reserve: 120, reloadTime: 2.3, tacReloadMul: 0.78,
     spread: 0.02, adsSpread: 0.26, recoil: 0.016, noise: 82, range: 265,
-    adsFov: 50, adsSens: 0.55, penetration: 1, moveMul: 0.92, len: 0.88, sound: 1,
+    adsFov: 42, adsSens: 0.5, penetration: 1, moveMul: 0.92, len: 0.88, sound: 1,
   },
   shotgun: {
     id: 'shotgun', name: 'SPAS-12 Combat Shotgun', shortName: 'SPAS-12', damage: 13.5, bodyCap: 85, rpm: 76, auto: false,
     mag: 8, plusOne: false, reserve: 24, reloadTime: 2.8, tacReloadMul: 1, pellets: 8,
     spread: 0.052, adsSpread: 0.66, recoil: 0.066, noise: 96, range: 46,
-    adsFov: 62, adsSens: 0.75, penetration: 0, moveMul: 0.9, len: 0.92, sound: 1.3,
+    adsFov: 58, adsSens: 0.72, penetration: 0, moveMul: 0.9, len: 0.92, sound: 1.3,
   },
   sniper: {
-    id: 'sniper', name: 'SVD Dragunov Sniper', shortName: 'DRAGUNOV', damage: 150, bodyCap: 150, oneShotBody: true, rpm: 96, auto: false,
+    id: 'sniper', name: 'Dragunov SD (Suppressed)', shortName: 'DRAGUNOV SD', damage: 150, bodyCap: 150, oneShotBody: true, rpm: 96, auto: false,
     mag: 10, plusOne: true, reserve: 30, reloadTime: 2.55, tacReloadMul: 0.78,
-    spread: 0.036, adsSpread: 0.004, recoil: 0.052, noise: 112, range: 360,
-    adsFov: 16, adsSens: 0.2, penetration: 1.6, moveMul: 0.87, scoped: true, len: 1.12, sound: 1.4,
+    spread: 0.036, adsSpread: 0.004, recoil: 0.052, noise: 18, range: 360, suppressed: true,
+    adsFov: 16, adsSens: 0.2, penetration: 1.6, moveMul: 0.87, scoped: true, len: 1.12, sound: 0,
   },
 };
