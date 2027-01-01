@@ -68,11 +68,9 @@ export class Pickups {
   /** Role-specific enemy drop: Snipers drop SVD Dragunov, Officers drop Desert Eagle .50 + Medkit, Guards drop AKM! */
   drop(at: THREE.Vector3, rounds = 30, role: 'guard' | 'officer' | 'sniper' = 'guard') {
     const weapon: WeaponId = role === 'sniper' ? 'sniper' : role === 'officer' ? 'deagle' : 'rifle';
-    const effRounds = role === 'sniper' ? 10 : role === 'officer' ? 14 : rounds;
+    const effRounds = role === 'sniper' ? 5 : role === 'officer' ? 14 : rounds;
     const medkit = role === 'officer';
-    const m = buildGuardRifle();
-    if (role === 'officer') m.scale.setScalar(0.55);
-    else if (role === 'sniper') m.scale.set(1.0, 1.0, 1.18);
+    const m = buildGuardRifle(role === 'sniper'); if (role === 'officer') m.scale.setScalar(0.55);
     m.position.set(at.x, at.y + 0.12, at.z);
     m.rotation.set(0, Math.random() * 6.28, Math.PI / 2);
     const glowCol = role === 'sniper' ? 0x00f0c8 : medkit ? 0x5dd66a : 0xffd23f;

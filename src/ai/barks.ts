@@ -1,55 +1,30 @@
 import type * as THREE from 'three';
+import { audio } from '../core/audio';
+import { GUARD_LINES, VOICES, type BarkKind } from './voiceLines';
+export type { BarkKind } from './voiceLines';
 
-/**
- * Guard callouts ("Who's there?", "Running for the alarm!") using browser speech synthesis + subtitle.
- * Throttled so voices never overlap and stay crisp in combat.
- */
-export type BarkKind = 'suspicious' | 'contact' | 'taunt' | 'search' | 'clear' | 'body' | 'hit' | 'alarm' | 'alarmRun' | 'panelDead' | 'grenade' | 'lure';
-const LINES: Record<BarkKind, string[]> = {
-  suspicious: ["Who's there?", 'Hello?', 'Did you hear that?', 'Show yourself.', 'Something moved over there.'],
-  contact: ['There he is!', 'Contact!', 'Drop your weapon!', 'Intruder spotted!', 'Open fire!'],
-  taunt: ['Come out!', 'Give it up!', "You're pinned down!", 'Flank around him!', 'Nowhere to run!'],
-  search: ["Where'd he go?", 'Spread out, sweep the rooms!', 'Check behind the containers.', 'He was right here.'],
-  clear: ["Must've been nothing.", 'Sector clear.', 'Back to your posts.'],
-  body: ['Man down! Man down!', "Someone's been killed here!", 'We have a dead sentry — hit the alarm!'],
-  hit: ["I'm hit!", 'Agh!', 'Taking fire!'],
-  alarm: ['Alarm triggered! All units converge!', 'Command, base alarm is active — deploy barracks squad!'],
-  alarmRun: ['Going for the alarm switch!', 'Cover me, hitting the alarm panel!', 'Sounding the compound alarm!'],
-  panelDead: ["Alarm box is sabotaged — wires are cut!", "This alarm panel's dead!"],
-  grenade: ['Flushing him out — grenade!', 'Frag out! Flush that cover!', 'Throwing grenade!'],
-  lure: ['What was that?', 'Check that noise.', 'Did you hear metal clink?'],
-};
+/** What the game cuts off mid-sentence for. */
+const RANK: Partial<Record<BarkKind, number>> = { hit: 2, contact: 3, body: 3, alarmRun: 3, alarm: 3, grenade: 4, panelDead: 2, taunt: 1, report: 2, power: 2 };
 const GAP = 4.5, PER_GUARD = 10, RANGE = 46;
 
+/** Guard speech: recorded lines from four actors, placed in the world, with a subtitle. Throttled so people do not talk over each other. */
 class Barks {
   enabled = localStorage.ironRailVoices !== 'off';
   private listener?: THREE.Vector3; private last = -1e9; private perGuard = new Map<number, number>();
-  private voice?: SpeechSynthesisVoice; private sub?: HTMLElement; private subT?: ReturnType<typeof setTimeout>;
-  private lastLine = '';
-  setListener(p: THREE.Vector3) {
-    this.listener = p; this.sub = document.getElementById('bark') ?? undefined;
-    const pick = () => { const vs = speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang)); this.voice = vs.find(v => /daniel|alex|fred|david|guy|male|ryan|george/i.test(v.name)) ?? vs[0]; };
-    if ('speechSynthesis' in window) { pick(); speechSynthesis.addEventListener?.('voiceschanged', pick); }
-  }
-  setEnabled(on: boolean) { this.enabled = on; localStorage.ironRailVoices = on ? 'on' : 'off'; if (!on && 'speechSynthesis' in window) speechSynthesis.cancel(); }
+  private sub?: HTMLElement; private subT?: ReturnType<typeof setTimeout>; private lastLine = ''; private cur?: { src: AudioBufferSourceNode; end: number; rank: number };
+  setListener(p: THREE.Vector3) { this.listener = p; this.sub = document.getElementById('bark') ?? undefined; }
+  setEnabled(on: boolean) { this.enabled = on; localStorage.ironRailVoices = on ? 'on' : 'off'; if (!on) this.stop(); }
   say(kind: BarkKind, guardId: number, at: THREE.Vector3, urgent = false) {
     if (!this.enabled || !this.listener) return false;
-    const now = performance.now() / 1000, d = at.distanceTo(this.listener);
-    if (d > RANGE || (!urgent && now - this.last < GAP) || (!urgent && now - (this.perGuard.get(guardId) ?? -1e9) < PER_GUARD)) return false;
-    if ('speechSynthesis' in window && speechSynthesis.speaking && !urgent) return false;
-    const pool = LINES[kind].filter(l => l !== this.lastLine), line = pool[Math.floor(Math.random() * pool.length)];
-    this.last = now; this.perGuard.set(guardId, now); this.lastLine = line;
-    if ('speechSynthesis' in window) {
-      if (urgent && speechSynthesis.speaking) speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(line); if (this.voice) u.voice = this.voice;
-      u.pitch = 0.55 + (guardId % 4) * 0.08;
-      u.rate = kind === 'contact' || kind === 'body' || kind === 'hit' || kind === 'alarmRun' || kind === 'grenade' ? 1.16 : 1.0;
-      u.volume = Math.max(0.15, Math.min(1, 1.1 - d / RANGE));
-      speechSynthesis.speak(u);
-    }
-    if (this.sub) { this.sub.textContent = `Guard: "${line}"`; this.sub.style.opacity = '1'; clearTimeout(this.subT); this.subT = setTimeout(() => this.sub && (this.sub.style.opacity = '0'), 2500); }
+    const now = performance.now() / 1000, d = at.distanceTo(this.listener), rank = RANK[kind] ?? 0;
+    if (d > RANGE || (!urgent && (now - this.last < GAP || now - (this.perGuard.get(guardId) ?? -1e9) < PER_GUARD))) return false;
+    if (this.cur && now < this.cur.end) { if (rank <= this.cur.rank) return false; this.stop(); }
+    const pool = GUARD_LINES[kind].map((t, i) => [t, i] as const).filter(([t]) => t !== this.lastLine || GUARD_LINES[kind].length < 2), [line, i] = pool[Math.floor(Math.random() * pool.length)];
+    const h = audio.speak(`g${guardId % VOICES}`, `${kind}${i}`, at, rank ? 1.5 : 1.15, RANGE + 4);
+    this.last = now; this.perGuard.set(guardId, now); this.lastLine = line; if (h) this.cur = { src: h.src, end: now + h.len, rank };
+    if (this.sub) { this.sub.textContent = `Guard: "${line}"`; this.sub.style.opacity = '1'; clearTimeout(this.subT); this.subT = setTimeout(() => this.sub && (this.sub.style.opacity = '0'), Math.max(2200, (h?.len ?? 2) * 1000 + 500)); }
     return true;
   }
-  stop() { if ('speechSynthesis' in window) speechSynthesis.cancel(); }
+  stop() { try { this.cur?.src.stop(); } catch { /* already ended */ } this.cur = undefined; }
 }
 export const barks = new Barks();

@@ -110,14 +110,41 @@ function noisePaint(base: [number, number, number], vary: number, bumpAmt = 1) {
 }
 
 const cache: Record<string, THREE.Texture> = {};
-export type TexName = 'concrete' | 'gravel' | 'asphalt' | 'metal' | 'rust' | 'brick' | 'wood' | 'dirt' | 'plaster' | 'grass' | 'roof';
+/** Photo-scanned replacements (public/textures, colour-matched to the painted versions). Real-world size of one tile in metres. */
+const SCANS: Record<TexName, number> = { concrete: 3, gravel: 2.4, asphalt: 5, metal: 3.4, steel: 1.7, rust: 2, brick: 1.7, wood: 1.9, dirt: 3, plaster: 3.2, grass: 3.6, roof: 3, bark: 1 };
+const scans: Partial<Record<TexName, [HTMLImageElement, HTMLImageElement]>> = {};
+/** Fetch the scans before the level is built; anything that fails keeps its painted texture. */
+export async function loadScans() {
+  const img = (u: string) => new THREE.ImageLoader().loadAsync(u);
+  await Promise.all((Object.keys(SCANS) as TexName[]).map(async n => { try { scans[n] = await Promise.all([img(`/textures/${n}.webp`), img(`/textures/${n}_nr.webp`)]); } catch { /* painted fallback */ } }));
+}
+/** `_nr` files pack normal XY in red/green and roughness in blue; split them into the two maps three expects. */
+function fromScan(name: TexName): THREE.Texture | undefined {
+  const s = scans[name]; if (!s) return;
+  const wrap = (t: THREE.Texture) => { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = maxAniso; t.needsUpdate = true; return t; };
+  const S = s[1].width, mk = () => { const c = document.createElement('canvas'); c.width = c.height = S; return c; }, a = mk(), b = mk();
+  const ag = a.getContext('2d', { willReadFrequently: true })!, bg = b.getContext('2d')!; ag.drawImage(s[1], 0, 0);
+  const ni = ag.getImageData(0, 0, S, S), ri = bg.createImageData(S, S), n = ni.data, r = ri.data;
+  for (let i = 0; i < n.length; i += 4) {
+    const x = n[i] / 127.5 - 1, y = n[i + 1] / 127.5 - 1;
+    r[i] = r[i + 1] = r[i + 2] = n[i + 2]; r[i + 3] = 255; n[i + 2] = 127.5 + 127.5 * Math.sqrt(Math.max(0, 1 - x * x - y * y));
+  }
+  ag.putImageData(ni, 0, 0); bg.putImageData(ri, 0, 0);
+  const t = wrap(new THREE.Texture(s[0])); t.colorSpace = THREE.SRGBColorSpace;
+  t.userData.normal = wrap(new THREE.CanvasTexture(a)); t.userData.rough = wrap(new THREE.CanvasTexture(b)); t.userData.meters = SCANS[name]; t.userData.scan = true;
+  return t;
+}
+export type TexName = 'steel' | 'bark' | 'concrete' | 'gravel' | 'asphalt' | 'metal' | 'rust' | 'brick' | 'wood' | 'dirt' | 'plaster' | 'grass' | 'roof';
 export function tex(name: TexName): THREE.Texture {
   if (cache[name]) return cache[name];
+  const scan = fromScan(name); if (scan) return (cache[name] = scan);
+  if (name === 'steel') return tex('metal');
+  if (name === 'bark') return tex('wood');
   const S = 512;
   const lines = (g: CanvasRenderingContext2D, bump: CanvasRenderingContext2D, size: number, step: number, vertical: boolean, w: number, col: string, bc = '#000') => {
     for (let p = 0; p < size; p += step) { for (const [ctx, c] of [[g, col], [bump, bc]] as const) { ctx.fillStyle = c; vertical ? ctx.fillRect(p, 0, w, size) : ctx.fillRect(0, p, size, w); } }
   };
-  const P: Record<TexName, [Painter, number, number, [number, number], boolean?]> = {
+  const P: Record<Exclude<TexName, 'steel' | 'bark'>, [Painter, number, number, [number, number], boolean?]> = {
     concrete: [(g, n, s, b) => {
       noisePaint([136, 134, 128], 62, 0.95)(g, n, s, b);
       // Fine mineral grit speckle for crisp close-up sharpness
@@ -277,7 +304,7 @@ export function gunNormalMap(): THREE.Texture {
 
 const matCache = new Map<string, THREE.MeshStandardMaterial>();
 const ENV_MUL: Record<TexName, number> = {
-  metal: 0.72, rust: 0.58, roof: 0.68, asphalt: 0.82, concrete: 0.62, brick: 0.52, wood: 0.52, plaster: 0.54, gravel: 0.48, dirt: 0.42, grass: 0.4,
+  steel: 0.72, bark: 0.4, metal: 0.72, rust: 0.58, roof: 0.68, asphalt: 0.82, concrete: 0.62, brick: 0.52, wood: 0.52, plaster: 0.54, gravel: 0.48, dirt: 0.42, grass: 0.4,
 };
 /** Full PBR material (albedo + tangent-space normalMap + roughnessMap) cached per key to keep draw calls minimal. */
 export function material(name: TexName, color = 0xffffff, roughness = 0.9, metalness = 0.02, emissive = 0) {

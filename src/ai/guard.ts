@@ -5,11 +5,14 @@ import { emitNoise } from '../core/noise';
 import type { Hittable } from '../weapons/targets';
 import { canSee, type Ctx } from './perception';
 import { DIFF, VISION } from './config';
-import { lightLevel } from '../world/lighting';
+import { env, lightLevel } from '../world/lighting';
 import type { NavGrid } from './nav';
 import { assets, Rig, makeWorldRifle } from './characters';
 import { barks } from './barks';
 import type { AlarmPanel } from '../world/tacticalProps';
+
+/** A low stance makes you harder to hit from afar, but not point blank. */
+const lowTarget = (k: number, d: number) => k + (1 - k) * THREE.MathUtils.clamp((10 - d) / 6, 0, 1);
 
 export type GState = 'patrol' | 'suspicious' | 'combat' | 'search' | 'dead';
 export interface GuardOpts { x: number; y?: number; z: number; route?: [number, number][]; role?: 'guard' | 'officer' | 'sniper'; yaw?: number; }
@@ -71,24 +74,24 @@ export class Guard implements Hittable {
   private searchIdx = 0; private searchCount = 0;
   private heardBuf = new THREE.Vector3();
   private walkPhase = 0; private flash = 0; private shootCd = 0;
-  private hitFlashT = 0; private hitFlinchT = 0; private fallT = 0; private deathSide = 1; private diedHeadshot = false;
+  private hitFlashT = 0; private fallT = 0; private deathSide = 1; private diedHeadshot = false;
   private legL!: THREE.Mesh; private legR!: THREE.Mesh; private armR!: THREE.Mesh; private armL!: THREE.Mesh; private torso!: THREE.Mesh;
   private rig?: Rig; private aim = 0;
   private contactShadow: THREE.Mesh;
   private icon: THREE.Sprite; private tracer: THREE.Line; private tracerArr = new Float32Array(6); private tracerT = 0;
   private sniperLaser?: THREE.Line; private sniperLaserArr?: Float32Array; private sniperGlint?: THREE.Sprite;
   heardPos: THREE.Vector3 | null = null; reportedBody = new Set<number>(); private senseT = Math.random() * 0.2;
-  readonly route: THREE.Vector3[]; private mat: THREE.MeshStandardMaterial;
-  readonly isHead = (hitY: number) => hitY >= this.pos.y + 1.42;
+  route: THREE.Vector3[]; private mat: THREE.MeshStandardMaterial;
 
   constructor(private scene: THREE.Scene, private world: RAPIER.World, private nav: NavGrid, registry: Map<number, Hittable>, public o: GuardOpts) {
     this.role = o.role ?? 'guard'; this.yaw = o.yaw ?? 0;
+    this.home.set(o.route?.[0][0] ?? o.x, o.y ?? 0, o.route?.[0][1] ?? o.z);
     this.route = (o.route ?? []).map(([x, z]) => new THREE.Vector3(x, o.y ?? 0, z));
     const y0 = o.y ?? 0; this.mesh.position.set(o.x, y0, o.z);
     const col = this.role === 'officer' ? 0x5a3a2a : this.role === 'sniper' ? 0x2f3a2f : 0x3d4a35;
     this.mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.9 });
-    if (assets.soldier) {
-      this.rig = new Rig(this.role === 'officer' ? 0xa07a5a : this.role === 'sniper' ? 0x5a6a50 : 0x6f7a58, this.role);
+    if (assets.soldiers.a) {
+      this.rig = new Rig(this.role, this.id);
       this.mesh.add(this.rig.group);
     } else {
       const skin = new THREE.MeshStandardMaterial({ color: 0xc89a7a });
@@ -138,7 +141,8 @@ export class Guard implements Hittable {
   get pos() { return this.mesh.position; }
   get eye() { return this._eye.set(this.pos.x, this.pos.y + 1.6, this.pos.z); }
   get range() { return this.role === 'sniper' ? VISION.sniperRange : VISION.range; }
-  get speed() { return this.alarmTarget ? 4.25 : this.state === 'combat' ? 3.65 : this.state === 'search' ? 2.85 : this.state === 'suspicious' ? 2.05 : 1.45; }
+  get speed() { return (this.staggerT > 0 ? 0.35 : this.limp ? 0.72 : 1) * this.baseSpeed; }
+  private get baseSpeed() { return this.alarmTarget ? 4.25 : this.state === 'combat' ? 3.65 : this.state === 'search' ? 2.85 : this.state === 'suspicious' ? 2.05 : 1.45; }
   get dead() { return this.state === 'dead'; }
   get posted() { return this.role === 'sniper' || (this.o.y ?? 0) > 0.5; }
 
@@ -148,15 +152,23 @@ export class Guard implements Hittable {
     this.mat.emissive.setHex(on ? 0xff6a18 : 0);
   }
 
-  takeHit(dmg: number, head: boolean, _from?: THREE.Vector3, isBlast = false) {
+  /** Where the last round landed and which way it was going; drives flinches, limps and how the body falls. */
+  private hitDir = new THREE.Vector3(); private hitY = 1.2; private hitPower = 0; private staggerT = 0; limp = false;
+  isHead(y: number) { return y >= this.pos.y + (this.crouched ? 0.95 : 1.42); }
+  hitAt(p: THREE.Vector3, dir: THREE.Vector3, power = 1) { this.hitDir.copy(dir).setY(0).normalize(); this.hitY = p.y - this.pos.y; this.hitPower = power; }
+
+  takeHit(dmg: number, head: boolean, from?: THREE.Vector3, isBlast = false) {
     if (this.dead) return;
+    if (!this.hitPower && from) { this.hitDir.subVectors(this.pos, from).setY(0).normalize(); this.hitY = 1.1; this.hitPower = isBlast ? 2.4 : 1; }
     this.diedHeadshot = head;
     if (head) this.hp = 0;
     else if (isBlast) this.hp -= dmg;
     else this.hp -= Math.min(34, dmg);
-    this.hitFlashT = 0.09; this.hitFlinchT = 0.22; this.mat.emissive.setHex(0xff3322); this.rig?.flash(true);
+    this.hitFlashT = 0.09; this.mat.emissive.setHex(0xff3322);
     if (this.hp <= 0) { this.die(); return; }
-    if (Math.random() < 0.42) barks.say('hit', this.id, this.pos);
+    const part = head ? 'head' : this.hitY < 0.82 ? 'leg' : 'body'; this.rig?.hit(part, this.hitDir); this.hitPower = 0;
+    if (part === 'leg') { this.limp = true; this.staggerT = 0.55; } else this.staggerT = 0.22;
+    if (Math.random() < 0.6) barks.say('hit', this.id, this.pos);
     this.heardPos = null;
     if (this.state !== 'combat') this.enterCombat();
   }
@@ -176,7 +188,16 @@ export class Guard implements Hittable {
     this.mesh.rotation.order = 'YXZ';
     this.mesh.rotation.y = this.yaw;
     this.deathSide = (this.id & 1) === 0 ? 1 : -1;
-    this.fallT = 0.001;
+    this.fallT = 0.001; this.diedAt = performance.now();
+    if (this.rig) {
+      // fall away from the shot, but not through a wall behind
+      const k = this.hitPower || 0.25, dir = this.hitPower ? this.hitDir : this.hitDir.set(Math.sin(this.yaw), 0, Math.cos(this.yaw)); this.rig.group.updateWorldMatrix(true, true);
+      BODY_RAY.origin.x = this.pos.x; BODY_RAY.origin.y = this.pos.y + 0.5; BODY_RAY.origin.z = this.pos.z; BODY_RAY.dir.x = dir.x; BODY_RAY.dir.y = 0; BODY_RAY.dir.z = dir.z;
+      const w = this.world.castRayAndGetNormal(BODY_RAY, 2.4, true, undefined, undefined, undefined, undefined, c => !c.isSensor() && !this.registry.has(c.handle)); let wall: { n: THREE.Vector3; d: number } | undefined;
+      if (w && Math.abs(w.normal.y) < 0.3) { const n = new THREE.Vector3(w.normal.x, 0, w.normal.z).normalize(), at = new THREE.Vector3(this.pos.x, 0, this.pos.z).addScaledVector(dir, w.timeOfImpact); wall = { n, d: at.dot(n) }; }
+      this.mesh.rotation.y = this.yaw; this.mesh.updateMatrixWorld(true);
+      this.rig.die(this.pos.y, dir.clone().multiplyScalar(1.1 + k * 1.5).setY(0.15), this.pos.y + this.hitY, wall);
+    }
     if (!this.rig) { this.armR.rotation.x = 0; this.armL.rotation.x = 0; }
     this.onDeath?.();
   }
@@ -187,9 +208,26 @@ export class Guard implements Hittable {
     this.finishDeath();
   }
 
+  /** Someone has already seen this body. */
+  found = false; get lastHeard() { return this.heardPos ?? this.lastKnown; } resetPath() { this.path = []; this.arrived = false; }
+  diedAt = 0; talkT = 0; crouched = false;
+  /** Radio check-in bookkeeping: `home` is the post he should be answering from. */
+  missed = false; home = new THREE.Vector3(); onSuspicious?: (g: Guard) => void;
+  /** Fuse box this guard has been sent to repair. */
+  fixTarget: { pos: THREE.Vector3; standPos: THREE.Vector3; out: boolean; fix(): void } | null = null; private fixT = 0;
+  private calmRoute: THREE.Vector3[] | null = null;
+  /** On edge: walk the beat backwards with the rifle up, stop less, and look in on `extra` places too. */
+  setOnEdge(on: boolean, extra: THREE.Vector3[] = []) {
+    if (this.posted || this.dead || on === !!this.calmRoute) return;
+    if (on) { this.calmRoute = this.route; const back = this.route.length ? [...this.route].reverse() : [this.home.clone()]; this.route = [...back, ...extra]; } else { this.route = this.calmRoute!; this.calmRoute = null; if (this.route.length < 2) { this.returning = true; } }
+    this.wp = 0; this.wait = 0; this.path = []; this.arrived = false;
+  }
+  private returning = false;
+  /** Fired once the body has come to rest (chest position), for the blood pool. */
+  onSettled?: (at: THREE.Vector3) => void;
   silentDie() {
     if (this.dead) return;
-    this.hp = 0;
+    this.hp = 0; this.hitPower = 0; this.hitY = 1.4;
     this.diedHeadshot = false;
     emitNoise(this.pos, 2.2);
     this.finishDeath();
@@ -215,7 +253,7 @@ export class Guard implements Hittable {
       this.sniperLaser.geometry.dispose(); (this.sniperLaser.material as THREE.Material).dispose();
     }
     this.mat.dispose();
-    if (this.rig) for (const m of this.rig.materials) m.dispose();
+    if (this.rig) for (const m of this.rig.materials) m.dispose(); this.scene.remove(this.mesh);
   }
 
   setIcon(s: '?' | '!' | 'A' | null) {
@@ -228,14 +266,14 @@ export class Guard implements Hittable {
       this.state = 'combat'; this.reactT = DIFF.reaction;
       this.burst = 0; this.burstGap = 0; this.sniperCharge = 0;
       this.coverPos = null; this.stateT = 0;
-      this.setIcon('!'); audio.voice();
+      this.setIcon('!');
     }
     this.awareness = 100;
   }
   enterSuspicious(at: THREE.Vector3, fromLure = false) {
     if (this.state === 'patrol') {
       barks.say(fromLure ? 'lure' : 'suspicious', this.id, this.pos);
-      this.state = 'suspicious'; this.stateT = 0; this.setIcon('?'); audio.voice();
+      this.state = 'suspicious'; this.stateT = 0; this.setIcon('?'); this.onSuspicious?.(this);
     }
     if (this.state === 'suspicious') {
       this.heardPos = this.heardBuf.copy(at); this.stateT = 0; this.path = []; this.arrived = false;
@@ -312,7 +350,7 @@ export class Guard implements Hittable {
     // Far guards think at 5 Hz but still move every frame; throttling the whole update made them visibly stutter
     const far = toP > 62 && this.state !== 'combat' && !this.alarmTarget;
     const sense = !far || (this.senseT += dt) >= 0.2;
-    if (sense) { this.senseT = 0; this.sees = canSee(ctx, eye, this.yaw, VISION.fov, this.range, this.collider); }
+    if (sense) { this.senseT = 0; this.sees = canSee(ctx, eye, this.yaw, VISION.fov, this.range * env.sight, this.collider); }
     if (this.state === 'combat') {
       this.sees = this.sees || (toP < 6 && canSee(ctx, eye, Math.atan2(-(p.pos.x - this.pos.x), -(p.pos.z - this.pos.z)), 360, 6, this.collider));
     }
@@ -333,8 +371,10 @@ export class Guard implements Hittable {
       this.lastKnown.copy(p.pos); this.hasLast = true; this.lastSeen = 0;
       if (this.state !== 'combat') {
         const closeness = THREE.MathUtils.clamp(Math.pow(Math.max(0, 1 - toP / this.range), 1.15) * 2.45, 0.12, 2.1);
-        const move = p.sprinting ? 1.55 : p.moving ? 1 : 0.72, stance = p.stance === 'stand' ? 1 : p.stance === 'crouch' ? 0.46 : 0.25;
-        this.awareness += 84 * DIFF.meter * closeness * move * stance * lightLevel(p.pos) * dt;
+        const move = p.sprinting ? 1.55 : p.moving ? 1 : 0.72, low = p.stance === 'stand' ? 1 : p.stance === 'crouch' ? 0.46 : 0.25;
+        // Lying down and shade hide you at a distance, not from a man a few steps away looking straight at you
+        const near = THREE.MathUtils.clamp((9 - toP) / 6, 0, 1), stance = low + Math.max(0, 0.85 - low) * near, light = lightLevel(p.pos), lit = light + Math.max(0, 0.7 - light) * near;
+        this.awareness += 84 * DIFF.meter * env.sight * closeness * move * stance * lit * dt;
         if (this.awareness >= 100) this.enterCombat();
         else if (this.awareness >= 48 && this.state === 'patrol') this.enterSuspicious(p.pos);
       }
@@ -357,10 +397,10 @@ export class Guard implements Hittable {
       BODY_RAY.dir.x = BODY_DIFF.x / len; BODY_RAY.dir.y = -1.2 / len; BODY_RAY.dir.z = BODY_DIFF.z / len;
       _bodyPlayerCol = p.col;
       if (!ctx.world.castRay(BODY_RAY, Math.max(0.1, len - 0.5), true, undefined, undefined, this.collider, undefined, BODY_PRED)) {
-        this.reportedBody.add(o.id);
+        this.reportedBody.add(o.id); o.found = true;
         barks.say('body', this.id, this.pos, true);
         this.state = 'search'; this.lastKnown.copy(o.pos); this.hasLast = true; this.stateT = 0;
-        this.path = []; this.arrived = false; this.searchIdx = 0; this.searchCount = 0; this.setIcon('?'); audio.voice();
+        this.path = []; this.arrived = false; this.searchIdx = 0; this.searchCount = 0; this.setIcon('?');
         for (const g of others) if (!g.dead && g !== this && g.pos.distanceToSquared(this.pos) < 34 * 34) g.receiveIntel(o.pos);
         onFoundBody?.(this);
       }
@@ -413,6 +453,7 @@ export class Guard implements Hittable {
     if (this.state !== 'combat') { this.canShoot = false; this.wantsShot = false; }
   }
 
+  combats = false; private aimPitch = 0;
   private raise(on: boolean) {
     this.aim = on ? 1 : 0;
     if (this.rig) return;
@@ -421,7 +462,12 @@ export class Guard implements Hittable {
   }
 
   private doPatrol(dt: number) {
-    this.raise(false);
+    this.raise(!!this.calmRoute && this.wait <= 0);
+    if (this.fixTarget) {
+      if (!this.fixTarget.out) this.fixTarget = null;
+      else if (this.goTo(this.fixTarget.standPos, dt)) { this.raise(false); this.faceTo(this.fixTarget.pos, dt, 8); if ((this.fixT += dt) > 5) { this.fixTarget.fix(); this.fixTarget = null; this.path = []; this.arrived = false; this.returning = this.route.length < 2; } return; } else return;
+    }
+    if (this.route.length < 2 && this.returning) { if (this.goTo(this.home, dt)) this.returning = false; return; }
     if (this.route.length < 2) {
       this.lookT += dt;
       this.yaw = (this.o.yaw ?? 0) + Math.sin(this.lookT * 0.42) * (this.role === 'sniper' ? 0.72 : 0.88);
@@ -431,7 +477,7 @@ export class Guard implements Hittable {
     const t = this.route[this.wp];
     if (this.goTo(t, dt)) {
       this.wp = (this.wp + 1) % this.route.length;
-      this.wait = 1.4 + Math.random() * 2.2;
+      this.wait = this.calmRoute ? 0.5 + Math.random() * 0.7 : 1.4 + Math.random() * 2.2;
       this.path = []; this.arrived = false;
     }
   }
@@ -463,7 +509,8 @@ export class Guard implements Hittable {
     const p = ctx.player, toP = p.pos.distanceTo(this.pos);
     this.reactT -= dt; this.shootCd -= dt; this.coverTimer -= dt; this.flash -= dt;
     this.tracerT -= dt; this.tracer.visible = this.tracerT > 0;
-    share(this);
+    this.combats = true; share(this);
+    this.aimPitch = THREE.MathUtils.clamp(Math.atan2(p.pos.y + p.heightNow * 0.6 - this.pos.y - 1.45, Math.max(1, toP)), -0.9, 0.7);
 
     if (this.sees) {
       if (Math.random() < dt / 12) barks.say('taunt', this.id, this.pos);
@@ -528,17 +575,15 @@ export class Guard implements Hittable {
     const p = ctx.player, d = p.pos.distanceTo(this.pos);
     this.mag--; this.shootCd = 2.05;
     if (this.mag <= 0) this.reload = 2.7;
-    const dx = this.pos.x - p.pos.x, dz = this.pos.z - p.pos.z;
-    const pan = d > 0.5 ? THREE.MathUtils.clamp(((dx * Math.cos(p.yaw) - dz * Math.sin(p.yaw)) / d) * 0.8, -0.9, 0.9) : 0;
-    audio.sniperSuppressed(Math.max(0.45, 1.1 - d / 160), pan);
+    audio.gunAt('sniper', this.pos); if (this.rig) this.rig.kick = 1.6;
 
     let hit = THREE.MathUtils.lerp(0.76, 0.42, THREE.MathUtils.clamp((d - 15) / 65, 0, 1)) * (DIFF.hit10 / 0.55);
     const sp = Math.hypot(p.vel.x, p.vel.z);
     hit *= sp > 5 ? 0.48 : sp > 1 ? 0.72 : 1;
-    hit *= p.stance === 'prone' ? 0.52 : p.stance === 'crouch' ? 0.78 : 1;
+    hit *= lowTarget(p.stance === 'prone' ? 0.52 : p.stance === 'crouch' ? 0.78 : 1, d);
 
     const eye = this.eye;
-    SHOT_FROM.set(eye.x + Math.cos(this.yaw) * 0.1, eye.y - 0.3, eye.z);
+    if (this.rig && this.mesh.visible) this.rig.muzzle(SHOT_FROM); else SHOT_FROM.set(eye.x + Math.cos(this.yaw) * 0.1, eye.y - 0.3, eye.z);
     SHOT_AIM.copy(p.pos).addScaledVector(p.vel, 0.18); SHOT_AIM.y += p.heightNow * 0.65;
     if (Math.random() < hit) {
       p.hurt?.(Math.round(DIFF.dmg * 1.95), this.pos);
@@ -562,19 +607,17 @@ export class Guard implements Hittable {
     const p = ctx.player, d = p.pos.distanceTo(this.pos);
     this.mag--; this.burst--; this.shootCd = 0.125;
     if (this.mag <= 0) { this.reload = 2.4; this.burst = 0; }
-    const dx = this.pos.x - p.pos.x, dz = this.pos.z - p.pos.z;
-    const pan = d > 0.5 ? THREE.MathUtils.clamp(((dx * Math.cos(p.yaw) - dz * Math.sin(p.yaw)) / d) * 0.8, -0.9, 0.9) : 0;
-    audio.rifle(Math.max(0.08, 0.55 - d / 120), pan);
+    audio.gunAt('rifle', this.pos); if (this.rig) this.rig.kick = 1;
 
     const t = THREE.MathUtils.clamp((d - 10) / 30, 0, 1.3);
     let hit = THREE.MathUtils.lerp(DIFF.hit10, DIFF.hit40, t);
     const sp = Math.hypot(p.vel.x, p.vel.z);
     hit *= sp > 5 ? 0.52 : sp > 1 ? 0.76 : 1;
-    hit *= p.stance === 'prone' ? 0.58 : p.stance === 'crouch' ? 0.78 : 1;
+    hit *= lowTarget(p.stance === 'prone' ? 0.58 : p.stance === 'crouch' ? 0.78 : 1, d);
     hit *= 1 - Math.min(0.7, d / this.range) * 0.28;
 
     const eye = this.eye;
-    SHOT_FROM.set(eye.x + Math.cos(this.yaw) * 0.1, eye.y - 0.35, eye.z);
+    if (this.rig && this.mesh.visible) this.rig.muzzle(SHOT_FROM); else SHOT_FROM.set(eye.x + Math.cos(this.yaw) * 0.1, eye.y - 0.35, eye.z);
     SHOT_AIM.copy(p.pos).addScaledVector(p.vel, 0.2); SHOT_AIM.y += p.heightNow * 0.6;
     if (Math.random() < hit) {
       p.hurt?.(DIFF.dmg, this.pos);
@@ -605,30 +648,32 @@ export class Guard implements Hittable {
   coverFn?: (g: Guard) => THREE.Vector3 | null;
 
   /** Visual updates every frame with articulated ragdoll-style knee-buckle collapse & frustum/distance LOD. */
-  animate(dt: number, camPos?: THREE.Vector3, frustum?: THREE.Frustum) {
+  animate(dt: number, camPos?: THREE.Vector3, frustum?: THREE.Frustum, zoom = 1) {
     if (this.hitFlashT > 0) {
       this.hitFlashT -= dt;
-      if (this.hitFlashT <= 0) { this.mat.emissive.setHex(0); this.rig?.flash(false); }
+      if (this.hitFlashT <= 0) this.mat.emissive.setHex(0);
     }
     if (this.dead) {
       if (this.fallT > 0 && this.fallT < 1) {
         this.fallT = Math.min(1, this.fallT + dt / 0.52);
         const k = 1 - Math.pow(1 - this.fallT, 2.6);
-        if (this.rig) {
-          this.rig.applyDeathCollapse(k, this.deathSide, this.diedHeadshot);
-        } else {
+        if (!this.rig) {
           this.mesh.rotation.x = -Math.PI * 0.48 * k;
           this.mesh.rotation.z = this.deathSide * 0.25 * k;
           this.mesh.position.y = (this.o.y ?? 0) + 0.18 * k;
-        }
+        } else if (k > 0.8 && !this.thudded) { this.thudded = true; audio.bodyFall(this.pos); }
         this.contactShadow.scale.set(1 + k * 0.35, 1 + k * 0.65, 1);
-        if (this.fallT >= 1) this.rig?.setShadow(false);
       }
+      if (this.rig && this.mesh.visible && !this.settled) {
+        if (!this.rig.fall(dt)) { this.settled = true; this.contactShadow.visible = false; }
+        if (camPos) this.rig.setLod(this.pos.distanceTo(camPos) * zoom);
+      }
+      if (!this.pooled && this.rig && performance.now() - this.diedAt > 1300) { this.pooled = true; this.onSettled?.(this.rig.bones.Spine2.getWorldPosition(new THREE.Vector3())); }
       return;
     }
     this.mesh.rotation.y = this.yaw;
     this.body.setNextKinematicTranslation({ x: this.pos.x, y: this.pos.y + 0.9, z: this.pos.z });
-    this.stepT -= dt;
+    this.stepT -= dt; this.staggerT -= dt;
     const moving = this.stepT > 0;
     const foot = Math.floor(this.walkPhase / Math.PI);
     if (moving && foot !== this.lastFoot) audio.stepAt(this.pos, this.state === 'combat' || this.state === 'search' || !!this.alarmTarget);
@@ -642,26 +687,20 @@ export class Guard implements Hittable {
         const inView = !frustum || frustum.containsPoint(this.eye);
         const vis = d2 < maxVis * maxVis && (inView || d2 < 16 * 16);
         this.mesh.visible = vis;
-        this.rig.setShadow(vis && d2 < 54 * 54);
         if (!vis) return;
+        this.rig.setShadow(d2 < 54 * 54); this.rig.setLod(Math.sqrt(d2) * zoom);
       }
-      const run = this.state === 'combat' || this.state === 'search' || !!this.alarmTarget;
-      this.rig.play(moving ? (run ? 'run' : 'walk') : 'idle', moving ? (run ? this.speed / 4.2 : this.speed / 1.5) : 1);
-      this.rig.mixer.update(stepDt);
-      this.rig.applyAim(this.aimBlend = this.aimBlend + (this.aim - this.aimBlend) * Math.min(1, stepDt * 8));
-      // Visual-only upper-body impact flinch (ease-out settle, never touches physics collider!)
-      if (this.hitFlinchT > 0) {
-        this.hitFlinchT = Math.max(0, this.hitFlinchT - dt);
-        if (this.rig.spine) {
-          const fl = Math.sin((this.hitFlinchT / 0.22) * Math.PI);
-          this.rig.spine.rotation.x -= fl * 0.26;
-        }
-      }
+      const run = this.state === 'combat' || this.state === 'search' || !!this.alarmTarget, r = this.rig;
+      r.play(moving ? (run ? (this.limp ? 'hurt' : 'run') : 'walk') : this.reload > 0 && this.state === 'combat' && !this.posted ? 'crouch' : this.state === 'patrol' && this.talkT > 0 ? 'talk' : this.state === 'patrol' && this.wait > 0 ? 'look' : 'idle', this.speed); this.crouched = !moving && this.reload > 0 && this.state === 'combat' && !this.posted; this.talkT -= stepDt;
+      r.aim += (this.aim * (moving && run && !this.sees ? 0.35 : 1) - r.aim) * Math.min(1, stepDt * 8);
+      const full = this.role === 'sniper' ? 2.7 : 2.4; r.load = this.reload > 0 ? Math.min(0.999, Math.max(0.001, 1 - this.reload / full)) : 0;
+      r.pitch += (this.aimPitch * r.aim - r.pitch) * Math.min(1, stepDt * 6);
+      r.update(stepDt);
       return;
     }
     const sw = Math.sin(this.walkPhase) * 0.6;
     this.legL.rotation.x = moving ? sw : 0; this.legR.rotation.x = moving ? -sw : 0;
     if (this.state === 'patrol' || !moving) this.armL.rotation.x += (0 - this.armL.rotation.x) * 0.2;
   }
-  private aimBlend = 0;
+  private thudded = false; private settled = false; private pooled = false;
 }

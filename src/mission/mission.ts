@@ -6,24 +6,31 @@ import type { WeaponSystem } from '../weapons/weaponSystem';
 import type { BuiltLevel, LevelDef } from '../world/levelBuilder';
 import { inIndoorShadow } from '../world/lighting';
 import { audio } from '../core/audio';
+import { JOHN_LINES, type JohnLine } from '../ai/voiceLines';
 import { DIFF, difficulty, type Difficulty } from '../ai/config';
 import { setStyle, setText } from '../ui/hud';
 import type { HackPuzzle } from './hackPuzzle';
 
-export interface Objective { id: string; text: string; short: string; pos: THREE.Vector3; color: string; optional?: boolean; hold: number; need?: string; done: boolean; beam: THREE.Mesh; el: HTMLElement; mark: HTMLElement; }
-interface BestEntry { score: number; rank: string; time: number; }
+export interface Objective { id: string; text: string; short: string; pos: THREE.Vector3; color: string; optional?: boolean; hold: number; /** Ids that must be done first. */ need?: string[]; done: boolean; beam: THREE.Mesh; el: HTMLElement; mark: HTMLElement; }
 
 const HOLDOUT_SECS = 180;
 
-function readBest(): Record<string, BestEntry> {
-  try { return JSON.parse(localStorage.ironRailBest ?? '{}'); } catch { return {}; }
+export type MissionKind = 1 | 2;
+interface Run { score: number; rank: string; time: number; tags: string[]; }
+/** Local leaderboard: the five best runs per mission and difficulty. */
+export function readRuns(kind: MissionKind, diff: Difficulty): Run[] {
+  try {
+    const all = JSON.parse(localStorage.ironRailRuns ?? '{}'), r = all[`${kind}|${diff}`]; if (r) return r;
+    const old = kind === 1 ? JSON.parse(localStorage.ironRailBest ?? '{}')[diff] : null; return old ? [{ ...old, tags: [] }] : [];
+  } catch { return []; }
 }
-export function getBestText(diff: Difficulty): string {
-  const b = readBest()[diff];
-  if (!b) return '';
-  const m = Math.floor(b.time / 60), s = Math.floor(b.time % 60);
-  return `BEST (${diff.toUpperCase()}): ${b.rank} · ${b.score} PTS · ${m}:${String(s).padStart(2, '0')}`;
+function addRun(kind: MissionKind, diff: Difficulty, run: Run): number {
+  const list = [...readRuns(kind, diff), run].sort((a, b) => b.score - a.score).slice(0, 5); let all = {}; try { all = JSON.parse(localStorage.ironRailRuns ?? '{}'); } catch { /* start over */ }
+  localStorage.ironRailRuns = JSON.stringify({ ...all, [`${kind}|${diff}`]: list }); return list.indexOf(run);
 }
+const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+export function getBestText(diff: Difficulty, kind: MissionKind = 1): string { const b = readRuns(kind, diff)[0]; return b ? `BEST (${diff.toUpperCase()}): ${b.rank} · ${b.score} PTS · ${clock(b.time)}` : ''; }
+export function boardHTML(kind: MissionKind, diff: Difficulty, mine = -1) { return readRuns(kind, diff).map((r, i) => `<li class="${i === mine ? 'me' : ''}"><b>${r.score}</b><span>${r.rank}</span><span>${clock(r.time)}</span><em>${r.tags.join(' · ')}</em></li>`).join(''); }
 
 /**
  * Modern IGI 2 Mission Controller:
@@ -75,44 +82,10 @@ export class Mission {
     private level: LevelDef,
     private built: BuiltLevel
   ) {
-    const t = built.terminals;
-    const add = (id: string, text: string, short: string, pos: THREE.Vector3, color: string, hold: number, o: Partial<Objective> = {}) => {
-      const beam = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.18, 0.18, 22, 10, 1, true),
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, side: THREE.DoubleSide })
-      );
-      beam.position.set(pos.x, pos.y + 8, pos.z); this.scene.add(beam);
-      const el = document.createElement('div'); this.list.appendChild(el);
-      const mark = document.createElement('div'); mark.className = 'mk'; mark.style.setProperty('--c', color); this.markers.appendChild(mark);
-      const obj: Objective = { id, text, short, pos, color, hold, done: false, beam, el, mark, ...o };
-      this.objectives.push(obj);
-      this.objMap.set(id, obj);
-    };
-
-    const snipers = ai.guards.filter(g => g.role === 'sniper');
-    this.totalSnipers = snipers.length;
-    const northSniper = snipers[0];
-    const endPos = t.end_computer ?? new THREE.Vector3(t.supply_truck.x - 5.5, t.supply_truck.y, t.supply_truck.z + 1.6);
-
-    add('cameras', 'Disable security cameras at the Security Office terminal (or shoot them)', 'Camera terminal', t.camera_terminal, '#4aa8ff', 2.8);
-    add('codes', 'Take the ignition codes from the Dispatch Center desk', 'Ignition codes', t.ignition_codes, '#ffc040', 2);
-    add('end_computer', 'Hack the East Bay computer and enter "END" for John', 'END computer', endPos, '#00f0c8', 0.1, { need: 'codes' });
-    add('holdout', 'Survive 3:00 in the East Bay while "END" activates', 'END activation', endPos.clone(), '#ff8a3d', 0, { need: 'end_computer' });
-    add('truck', 'Start the supply truck in the East Bay and extract', 'Supply truck', t.supply_truck, '#5dd66a', 2.5, { need: 'holdout' });
-    if (northSniper) {
-      add(
-        'sniper',
-        `Optional: neutralize watchtower snipers (0/${this.totalSnipers})`,
-        'Overwatch snipers',
-        new THREE.Vector3(northSniper.pos.x, 0.2, northSniper.pos.z),
-        '#ff5a4a',
-        0,
-        { optional: true }
-      );
-    }
+    this.build();
 
     this.uplinksLeft = DIFF.saves ?? 3;
-    this.say('John: Rafe, compound has watchtower snipers, indoor guards, and physical wall alarm boxes. Check live GPS satellite feed [M] or thermal [N]. Move quiet.', 9.5);
+    
 
     addEventListener('keydown', e => {
       if (e.code === 'KeyM' && !this.won && this.extracting <= 0 && !this.hackPuzzle?.active && this.player.health > 0) {
@@ -135,6 +108,61 @@ export class Mission {
 
     this.refreshList();
   }
+
+  kind: MissionKind = 1; private charges: THREE.Mesh[] = [];
+  /** Quiet up to the point where the mission itself makes noise: no alarm, and nobody ever opened fire. */
+  private quiet = true;
+  onBoom?: (at: THREE.Vector3) => void;
+  setKind(k: MissionKind) { if (k !== this.kind) { this.kind = k; this.build(); } }
+  private build() {
+    for (const o of this.objectives) { this.scene.remove(o.beam); o.beam.geometry.dispose(); (o.beam.material as THREE.Material).dispose(); o.el.remove(); o.mark.remove(); } this.objectives.length = 0; this.objMap.clear();
+    const t = this.built.terminals;
+    const add = (id: string, text: string, short: string, pos: THREE.Vector3, color: string, hold: number, o: Partial<Objective> = {}) => {
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.18, 0.18, 22, 10, 1, true),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, side: THREE.DoubleSide })
+      );
+      beam.position.set(pos.x, pos.y + 8, pos.z); this.scene.add(beam);
+      const el = document.createElement('div'); this.list.appendChild(el);
+      const mark = document.createElement('div'); mark.className = 'mk'; mark.style.setProperty('--c', color); this.markers.appendChild(mark);
+      const obj: Objective = { id, text, short, pos, color, hold, done: false, beam, el, mark, ...o };
+      this.objectives.push(obj);
+      this.objMap.set(id, obj);
+    };
+
+    const snipers = this.ai.guards.filter(g => g.role === 'sniper');
+    this.totalSnipers = snipers.length;
+    const northSniper = snipers[0];
+    const endPos = t.end_computer ?? new THREE.Vector3(t.supply_truck.x - 5.5, t.supply_truck.y, t.supply_truck.z + 1.6);
+
+    if (this.kind === 1) {
+    add('cameras', 'Disable security cameras at the Security Office terminal (or shoot them)', 'Camera terminal', t.camera_terminal, '#4aa8ff', 2.8);
+    add('codes', 'Take the ignition codes from the Dispatch Center desk', 'Ignition codes', t.ignition_codes, '#ffc040', 2);
+    add('end_computer', 'Hack the East Bay computer and enter "END" for John', 'END computer', endPos, '#00f0c8', 0.1, { need: ['codes'] });
+    add('holdout', 'Survive 3:00 in the East Bay while "END" activates', 'END activation', endPos.clone(), '#ff8a3d', 0, { need: ['end_computer'] });
+    add('truck', 'Start the supply truck in the East Bay and extract', 'Supply truck', t.supply_truck, '#5dd66a', 2.5, { need: ['holdout'] });
+    } else {
+      add('manifest', 'Take the shipping manifest from Warehouse 1', 'Manifest', new THREE.Vector3(-60, 1.1, -52.6), '#ffc040', 1.8);
+      add('tank', 'Plant a charge on the fuel tanks', 'Charge: fuel tanks', new THREE.Vector3(-35, 1.1, 50.6), '#ff8a3d', 3, { need: ['manifest'] });
+      add('crane', 'Plant a charge on the crane', 'Charge: crane', new THREE.Vector3(10, 1.1, 36.2), '#ff8a3d', 3, { need: ['manifest'] });
+      add('boat', 'Leave by the boat at the docks, south gate', 'Boat', this.built.boat, '#5dd66a', 1.2, { need: ['tank', 'crane'] });
+    }
+    if (northSniper) {
+      add(
+        'sniper',
+        `Optional: neutralize watchtower snipers (0/${this.totalSnipers})`,
+        'Overwatch snipers',
+        new THREE.Vector3(northSniper.pos.x, 0.2, northSniper.pos.z),
+        '#ff5a4a',
+        0,
+        { optional: true }
+      );
+    }
+
+    this.refreshList();
+  }
+  private charge(at: THREE.Vector3) { const m = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.2, 0.24), new THREE.MeshStandardMaterial({ color: 0x3c4436, roughness: 0.8 })), l = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2a18 })); l.position.set(0.1, 0.12, 0); m.add(l); m.position.set(at.x, 0.12, at.z + (at.z > 45 ? 0.9 : 0.6)); m.castShadow = true; this.scene.add(m); this.charges.push(m); }
+  private clearCharges() { for (const c of this.charges) this.scene.remove(c); this.charges.length = 0; }
 
   toggleMap(force?: boolean) {
     this.mapOpen = force ?? !this.mapOpen;
@@ -169,12 +197,12 @@ export class Mission {
       holdoutTimer: this.holdoutTimer,
       waveFired: [...this.waveFired],
       doneIds: this.objectives.filter(o => o.done).map(o => o.id),
-      hackSolved: this.hackPuzzle?.solved ?? false,
+      quiet: this.quiet, hackSolved: this.hackPuzzle?.solved ?? false,
     };
   }
 
   loadState(s: ReturnType<Mission['saveState']>) {
-    this.time = s.time;
+    this.time = s.time; this.quiet = s.quiet; this.clearCharges();
     this.won = false; this.extracting = 0; this.mapOpen = false;
     this.map.style.display = 'none';
     this.holdoutActive = s.holdoutActive;
@@ -190,16 +218,17 @@ export class Mission {
     }
     for (const o of this.objectives) {
       const done = s.doneIds.includes(o.id);
-      o.done = done;
+      o.done = done; if (done && (o.id === 'tank' || o.id === 'crane')) this.charge(o.pos);
       o.beam.visible = !done;
       o.mark.style.display = done ? 'none' : 'block';
     }
     this.lastSniperDown = -1;
     this.refreshList();
-    this.say('John: Tactical uplink restored. Stay sharp, Rafe.', 5);
+    this.john('restore');
   }
 
   reset() {
+    this.quiet = true; this.clearCharges(); document.getElementById('hud')!.classList.remove('off');
     this.time = 0; this.won = false; this.extracting = 0; this.mapOpen = false;
     this.holdoutActive = false; this.holdoutTimer = HOLDOUT_SECS; this.waveFired.clear(); this.lastTickSec = -1;
     this.uplinksLeft = DIFF.saves ?? 3;
@@ -218,14 +247,19 @@ export class Mission {
       o.done = false; o.beam.visible = true; o.mark.style.display = 'block';
     }
     this.refreshList();
-    this.say('John: Fresh insertion. Cameras first, codes second, then override the East Bay computer with "END".', 7);
+    this.john(this.kind === 1 ? 'fresh' : 'm2_fresh');
   }
 
   onEndPuzzleSolved() {
     const o = this.find('end_computer');
     if (o && !o.done) this.complete(o);
   }
-  say(msg: string, secs = 5) { this.msgEl.textContent = msg; this.msgEl.style.opacity = '1'; this.msgT = secs; }
+  private johnT?: ReturnType<typeof setTimeout>; private johnSrc?: AudioBufferSourceNode;
+  /** Mission control on the radio: subtitle at once, voice as soon as the recording is in. */
+  john(id: JohnLine) {
+    const text = JOHN_LINES[id]; this.msgEl.textContent = `John: ${text}`; this.msgEl.style.opacity = '1'; this.msgT = 2.5 + text.length * 0.062; clearTimeout(this.johnT); try { this.johnSrc?.stop(); } catch { /* ended */ }
+    const go = (n: number) => { if (!document.body.classList.contains('started') || document.getElementById('menu')!.style.display !== 'none') { this.johnT = setTimeout(() => go(n), 300); return; } this.johnSrc = audio.speak('john', id, null, 0.85)?.src; if (!this.johnSrc && n > 0) this.johnT = setTimeout(() => go(n - 1), 400); else if (this.johnSrc) this.msgT = Math.max(this.msgT, 2.5 + text.length * 0.062); }; go(20);
+  }
   private find(id: string) { return this.objMap.get(id)!; }
   private refreshList() {
     this.objectives.forEach((o, i) => {
@@ -242,32 +276,37 @@ export class Mission {
     if (o.id === 'cameras') {
       this.ai.cameras.forEach(c => c.disable());
       this.ai.silenceAlarm();
-      this.say('John: Security grid offline. Now pull the ignition codes from the Dispatch Center.');
+      this.john('cameras');
     }
-    if (o.id === 'codes') this.say('John: Codes acquired. Reach the East Bay terminal beside the truck and execute "END".');
+    if (o.id === 'codes') this.john('codes');
+    if (o.id === 'manifest') this.john('m2_manifest');
+    if (o.id === 'tank' || o.id === 'crane') { this.charge(o.pos); audio.pin(); this.john(this.find('tank').done && this.find('crane').done ? 'm2_both' : 'm2_one'); }
+    if (o.id === 'boat') { this.snap(); this.extracting = 5.2; this.boomT = 0; this.extractFrom.copy(this.camera.position); this.onExtractStart?.(); this.john('m2_out'); }
     if (o.id === 'end_computer') {
-      this.holdoutActive = true;
+      this.snap(); this.holdoutActive = true;
       this.holdoutTimer = HOLDOUT_SECS;
       this.waveFired.clear();
       setStyle(this.holdoutEl, 'display', 'block');
-      this.say('John: "END" sequence initiated! Three minutes until activation — militia are converging on the East Bay!', 9);
+      this.john('end');
     }
     if (o.id === 'holdout') {
       this.holdoutActive = false;
       setStyle(this.holdoutEl, 'display', 'none');
       audio.tag();
-      this.say('John: Protocol "END" is LIVE! The supply truck is unlocked — get to the cab and punch out!', 8);
+      this.john('live');
     }
     if (o.id === 'truck') {
       this.extracting = 1.8;
       this.extractFrom.copy(this.camera.position);
       audio.truckStart();
       this.onExtractStart?.();
-      this.say('John: Engine is hot! Punching through the east gate — hold on!', 4);
+      this.john('truck');
     }
-    if (o.id === 'sniper') this.say('John: All watchtower snipers neutralized. High ground is yours.');
+    if (o.id === 'sniper') this.john('snipers');
   }
 
+  private boomT = 0;
+  private snap() { this.quiet = this.quiet && this.ai.alarmsRaised === 0 && this.ai.combats === 0; }
   private win() {
     this.won = true;
     setStyle(this.holdoutEl, 'display', 'none');
@@ -279,25 +318,21 @@ export class Mission {
     const sniperDone = this.find('sniper')?.done ?? false;
     const speedBonus = Math.max(0, Math.round((600 - this.time) * 2.5));
     const stealthBonus = alarms === 0 ? 800 : alarms === 1 ? 250 : 0;
-    const score = Math.max(100, 1400 + speedBonus + stealthBonus + tk * 130 + hs * 90 + (sniperDone ? 450 : 0) + acc * 4 - alarms * 300);
+    const score = Math.max(100, 1400 + speedBonus + stealthBonus + tk * 130 + hs * 90 + (sniperDone ? 450 : 0) + acc * 4 - alarms * 300 + (this.quiet ? 900 : 0) + (kills === 0 ? 1200 : 0));
     const rank = alarms === 0 && (hs >= 3 || tk >= 3) ? 'PHANTOM' : alarms === 0 ? 'GHOST' : alarms <= 1 ? 'OPERATOR' : 'SOLDIER';
 
-    const bestMap = readBest(), prev = bestMap[difficulty];
-    const isNewBest = !prev || score > prev.score;
-    if (isNewBest) {
-      bestMap[difficulty] = { score, rank, time: Math.round(this.time) };
-      localStorage.ironRailBest = JSON.stringify(bestMap);
-    }
-
-    const m = Math.floor(this.time / 60), s = Math.floor(this.time % 60);
+    const tags = [...(this.quiet ? ['SILENT RUN'] : []), ...(kills === 0 ? ['NO KILLS'] : [])];
+    const place = addRun(this.kind, difficulty, { score, rank, time: Math.round(this.time), tags }), isNewBest = place === 0;
+    document.querySelector('#win .sub')!.textContent = this.kind === 1 ? 'Protocol END complete. The truck is through the gate. John out.' : 'Fuel and crane are gone, and the manifest is with John. Nobody saw the boat.';
     document.getElementById('win')!.style.display = 'flex';
     document.getElementById('stats')!.innerHTML =
-      `<div>Time<b>${m}:${String(s).padStart(2, '0')}</b></div>` +
+      `<div>Time<b>${clock(this.time)}</b></div>` +
       `<div>Score<b>${score}</b></div>` +
       `<div>Kills / Silent<b>${kills} / ${tk}</b></div>` +
       `<div>Accuracy<b>${acc}%</b></div>` +
       `<div class="rank">${rank}</div>` +
-      `<div class="best">${isNewBest ? 'NEW PERSONAL BEST · ' : ''}${alarms === 0 ? 'ZERO ALARMS' : `${alarms} ALARM${alarms > 1 ? 'S' : ''}`} · ${hs} HEADSHOT${hs === 1 ? '' : 'S'}</div>`;
+      `<div class="best">${isNewBest ? 'NEW PERSONAL BEST · ' : ''}${alarms === 0 ? 'ZERO ALARMS' : `${alarms} ALARM${alarms > 1 ? 'S' : ''}`} · ${hs} HEADSHOT${hs === 1 ? '' : 'S'}</div>` +
+      `<div class="chal"><span class="${this.quiet ? 'on' : ''}">SILENT RUN +900</span><span class="${kills === 0 ? 'on' : ''}">NO KILLS +1200</span></div><ol class="board">${boardHTML(this.kind, difficulty, place)}</ol>`;
   }
 
   private tickHoldout(dt: number) {
@@ -319,10 +354,10 @@ export class Mission {
       if (rem <= at && !this.waveFired.has(at)) { this.waveFired.add(at); fn(); }
     };
     wave(178, () => { this.ai.spawnAssaultWave(truckPos, 2, false); });
-    wave(135, () => { this.ai.spawnAssaultWave(truckPos, 3, true); this.say('John: Two minutes left! Hostiles flanking from Barracks and Warehouse!', 6); });
-    wave(90, () => { this.ai.spawnAssaultWave(truckPos, 3, false); this.say('John: Halfway there — 90 seconds! Hold the East Bay!', 6); });
-    wave(45, () => { this.ai.spawnAssaultWave(truckPos, 3, true); this.say('John: Forty-five seconds! Final push inbound — drop them fast!', 6); });
-    wave(15, () => { this.say('John: Fifteen seconds! System almost online!', 5); });
+    wave(135, () => { this.ai.spawnAssaultWave(truckPos, 3, true); this.john('two'); });
+    wave(90, () => { this.ai.spawnAssaultWave(truckPos, 3, false); this.john('ninety'); });
+    wave(45, () => { this.ai.spawnAssaultWave(truckPos, 3, true); this.john('fortyfive'); });
+    wave(15, () => { this.john('fifteen'); });
     if (rem <= 0) this.complete(this.find('holdout'));
   }
 
@@ -341,6 +376,11 @@ export class Mission {
     if (this.extracting > 0) {
       if (this.mapOpen) this.toggleMap(false);
       this.extracting -= dt;
+      if (this.kind === 2) { // the boat pulls away while both charges go off
+        const t = 5.2 - Math.max(0, this.extracting), out = Math.min(1, t / 1.2); this.camera.position.set(9.2 + Math.sin(t) * 0.1, 1.9 + Math.sin(t * 2.3) * 0.12, 92 + t * t * 1.1); this.projV.set(-10, 9, 44); this.camera.position.lerpVectors(this.extractFrom, this.camera.position, out); this.camera.lookAt(this.projV);
+        for (const [i, id, at] of [[1, 'tank', 1.7], [2, 'crane', 2.6]] as const) if (t > at && this.boomT < i) { this.boomT = i; audio.explosion(); this.onBoom?.(this.find(id).pos); }
+        if (this.extracting <= 0) this.win(); return;
+      }
       const k = 1 - Math.max(0, this.extracting) / 1.8;
       const truckPos = this.find('truck').pos;
       this.camera.position.set(
@@ -386,7 +426,7 @@ export class Mission {
       if (total > 0 && down >= total) this.complete(sn);
     }
 
-    const camObj = this.find('cameras');
+    const camObj = this.objMap.get('cameras');
     if (camObj && !camObj.done && this.ai.cameras.length > 0) {
       let allDisabled = true;
       for (let i = 0; i < this.ai.cameras.length; i++) {
@@ -403,17 +443,17 @@ export class Mission {
       if (d < 2.8 && Math.abs(o.pos.y - 1 - this.player.pos.y) < 3) near = o;
     }
     if (near && !this.mapOpen) {
-      const blocked = near.need && !this.find(near.need).done;
+      const first = near.need?.find(n => !this.find(n).done), blocked = !!first;
       setStyle(this.prompt, 'display', 'block');
       if (near.id === 'end_computer') {
-        setText(this.prompt, blocked ? `Locked: take "${this.find(near.need!).short}" first` : input.touch ? 'Tap USE: Hack END computer' : 'Press F: Hack END computer');
+        setText(this.prompt, blocked ? `Locked: take "${this.find(first!).short}" first` : input.touch ? 'Tap USE: Hack END computer' : 'Press F: Hack END computer');
         if (!blocked && input.hit('KeyF') && this.hackPuzzle && !this.hackPuzzle.solved) {
           this.hackPuzzle.open();
           setStyle(this.prompt, 'display', 'none');
           return;
         }
       } else {
-        setText(this.prompt, blocked ? `Locked: complete "${this.find(near.need!).short}" first` : input.touch ? (this.autoUse === near.id ? `${near.short}…` : `Tap USE: ${near.short}`) : `Hold F: ${near.short}`);
+        setText(this.prompt, blocked ? `Locked: complete "${this.find(first!).short}" first` : input.touch ? (this.autoUse === near.id ? `${near.short}…` : `Tap USE: ${near.short}`) : `Hold F: ${near.short}`);
         if (input.touch && !blocked && input.hit('KeyF')) this.autoUse = near.id;
         if (!blocked && (input.down('KeyF') || this.autoUse === near.id)) {
           if (this.heldId !== near.id) { this.held = 0; this.heldId = near.id; }
@@ -512,10 +552,10 @@ export class Mission {
     for (const t of L.towers) { g.fillStyle = '#d8d088'; g.fillRect(X(t.x) - 4, Z(t.z) - 4, 8, 8); }
     g.fillStyle = '#b7e6d8';
     g.fillText('WEST GATE', X(-100), Z(-8)); g.fillText('EAST GATE', X(100), Z(-8));
-    g.fillText('RAIL SIDING', X(-60), Z(34)); g.fillText('COAST', cx, Z(86));
+    g.fillText('DOCKS', X(6), Z(82)); g.fillText('RAIL SIDING', X(-60), Z(34)); g.fillText('COAST', cx, Z(86));
     g.textAlign = 'left'; g.font = '11px ui-monospace, monospace';
     g.fillStyle = 'rgba(200,245,232,0.72)';
-    g.fillText('LEGEND: ■ Crate  ◆ Objective  ▲ You  ● Outdoor Thermal Signature  ▣ Alarm Panel  --- Zipline  (Roofs mask untagged indoor guards)', 24, H - 18);
+    g.fillText('LEGEND: ■ Crate  ◆ Objective  ▲ You  ● Outdoor Thermal Signature  ▣ Alarm Panel  ϟ Fuse Box  --- Zipline  (Roofs mask untagged indoor guards)', 24, H - 18);
     this.mapBase = cv;
   }
 
@@ -541,9 +581,10 @@ export class Mission {
       g.strokeStyle = '#000'; g.lineWidth = 1; g.strokeRect(x - 4, y - 4, 8, 8);
     }
 
+    for (const f of this.built.fuseBoxes) { g.fillStyle = f.out ? '#555d5a' : '#ffd23f'; g.beginPath(); g.moveTo(X(f.pos.x) + 2, Z(f.pos.z) - 7); g.lineTo(X(f.pos.x) - 5, Z(f.pos.z) + 1); g.lineTo(X(f.pos.x), Z(f.pos.z) + 1); g.lineTo(X(f.pos.x) - 2, Z(f.pos.z) + 7); g.lineTo(X(f.pos.x) + 5, Z(f.pos.z) - 1); g.lineTo(X(f.pos.x), Z(f.pos.z) - 1); g.fill(); }
     // Security Cameras
     for (const cam of this.ai.cameras) {
-      if (cam.disabled) continue;
+      if (cam.disabled || cam.offline) continue;
       const x = X(cam.x), y = Z(cam.z), ang = Math.atan2(-Math.cos(cam.yaw), -Math.sin(cam.yaw));
       g.fillStyle = cam.awareness > 15 ? 'rgba(255,80,60,0.3)' : 'rgba(74,168,255,0.22)';
       g.beginPath(); g.moveTo(x, y); g.arc(x, y, 22 * S, ang - 0.52, ang + 0.52); g.closePath(); g.fill();

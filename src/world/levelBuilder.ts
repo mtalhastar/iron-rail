@@ -4,11 +4,13 @@ import { RAPIER } from '../core/physics';
 import { Batch } from './batch';
 import { buildProp, type PropDef, type GlowDef } from './props';
 import { material, materialBatched, tex, waterNormal, type TexName } from './textures';
-import { addShadowZone, lampSpots, searchlightSpots } from './lighting';
+import { addShadowZone, lampSpots, searchlightSpots, dark, env } from './lighting';
+import { FuseBox } from './power';
 import { isTouch } from '../core/render';
-import { buildGrass, groundDetail } from '../core/atmosphere';
+import { buildNature, natureAssets, type NatureItem } from './nature';
+import { buildGrass, groundDetail, hillDetail, SUN_DIR } from '../core/atmosphere';
 import { AlarmPanel, PhysicalDoor, TacticalStaticBatch, Zipline, type AlarmPanelDef, type ZiplineDef } from './tacticalProps';
-import { penetrableColliders } from '../weapons/weaponSystem';
+import { colliderSurf, penetrableColliders } from '../weapons/weaponSystem';
 import type { WeaponId } from '../weapons/defs';
 import type { Surface } from '../core/footsteps';
 import type { LampSource } from '../core/render';
@@ -90,6 +92,9 @@ export class ExplosiveBarrel implements Hittable {
 }
 
 export interface BuiltLevel {
+  fuseBoxes: FuseBox[];
+  /** Boat the player leaves by in mission 2. */
+  boat: THREE.Vector3;
   ladders: Ladder[];
   searchlights: SearchlightRig[];
   terminals: Record<string, THREE.Vector3>;
@@ -134,7 +139,7 @@ const DEFAULT_ZIPLINES: ZiplineDef[] = [
 
 export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.World): BuiltLevel {
   const b = new Batch(scene, world), glows: GlowDef[] = [], terminals: Record<string, THREE.Vector3> = {}, lamps: LampSource[] = [], TH = 0.3;
-  searchlightSpots.length = 0; lampSpots.length = 0; penetrableColliders.clear();
+  searchlightSpots.length = 0; lampSpots.length = 0; penetrableColliders.clear(); colliderSurf.clear();
 
   // ---------- ground
   const GX = 170, GZ = 125;
@@ -153,7 +158,7 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
     if (!mat) {
       mat = material(t, color, 1, 0).clone();
       mat.polygonOffset = true; mat.polygonOffsetFactor = -layer; mat.polygonOffsetUnits = -layer * 4;
-      groundDetail(mat, t === 'asphalt' ? 0.85 : t === 'gravel' || t === 'dirt' ? 0.6 : 0, layer > 0 && ragged(t));
+      groundDetail(mat, t === 'asphalt' ? 0.6 : t === 'gravel' || t === 'dirt' ? 0.35 : 0, layer > 0 && ragged(t));
       groundMatCache.set(key, mat);
     }
     const m = new THREE.Mesh(g, mat); m.position.set(x, y, z); m.receiveShadow = true; m.renderOrder = layer;
@@ -164,15 +169,23 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
     const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x4c5638, roughness: 1, polygonOffset: true, polygonOffsetFactor: 3, polygonOffsetUnits: 12 }));
     m.position.set(0, -0.08, 90 - 645); m.updateMatrix(); m.matrixAutoUpdate = false; scene.add(m);
   }
-  flat('grass', 0, 0, GX * 2, GZ * 2, -0.02, 0xa8b090, -2);
+  flat('grass', 0, (88 - GZ) / 2, GX * 2, GZ + 88, -0.02, 0xa8b090, -2);
+  { const g = new THREE.PlaneGeometry(GX * 2, 8); planeUV(g, GX * 2, 8, 2.4); g.rotateX(-Math.PI / 2 + 0.16); const m = new THREE.Mesh(g, material('dirt', 0xc9b890, 1, 0)); m.position.set(0, -0.66, 91.9); m.receiveShadow = true; m.updateMatrix(); m.matrixAutoUpdate = false; scene.add(m); } // beach
   flat('gravel', 0, 0, 200, 140, 0.0, 0xd8d0c4, 0);
   const order = level.ground.map((g, i) => ({ g, i })).sort((a, b) => a.g.y - b.g.y || a.i - b.i);
-  order.forEach(({ g }, rank) => flat(g.tex, g.x, g.z, g.w, g.d, g.y + rank * 0.004, g.color ?? 0xffffff, rank + 1));
+  // Only patches that overlap need separating; stacking all of them buried boots 7 cm deep and covered the indoor floors
+  const laid: { g: LevelDef['ground'][number]; y: number; layer: number }[] = [];
+  order.forEach(({ g }) => {
+    let y = Math.min(g.y, 0.012), layer = 1; for (const o of laid) if (Math.abs(o.g.x - g.x) < (o.g.w + g.w) / 2 && Math.abs(o.g.z - g.z) < (o.g.d + g.d) / 2) { y = Math.max(y, o.y + 0.004); layer = Math.max(layer, o.layer + 1); }
+    laid.push({ g, y, layer }); flat(g.tex, g.x, g.z, g.w, g.d, y, g.color ?? 0xffffff, layer);
+  });
 
-  const grass = buildGrass(isTouch ? 0 : 9000, 165, 90, (x, z) => {
+  const wild = (x: number, z: number) => {
     if (z > 86 || (Math.abs(x) < 101.5 && Math.abs(z) < 71.5)) return false;
     return !level.ground.some(g => g.tex !== 'grass' && Math.abs(x - g.x) < g.w / 2 + 0.6 && Math.abs(z - g.z) < g.d / 2 + 0.6);
-  }, (x, z) => (Math.abs(z) < 30 && x > -152 && x < -112 ? Math.max(0, 2 - Math.tan(0.12) * (x + 132)) : 0));
+  };
+  const landY = (x: number, z: number) => (Math.abs(z) < 30 && x > -152 && x < -112 ? Math.max(0, 2 - Math.tan(0.12) * (x + 132)) : 0);
+  const grass = buildGrass(isTouch ? 0 : 15000, 165, 90, wild, landY);
   scene.add(grass.mesh);
 
   // sea
@@ -209,11 +222,13 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
     for (const hg of hillGeos) hg.dispose();
     if (mergedHills) {
       const hm = new THREE.Mesh(mergedHills, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, envMapIntensity: 0.4 }));
+      hillDetail(hm.material);
       hm.matrixAutoUpdate = false; scene.add(hm);
     }
   }
 
-  for (const [x, z, hx, hz] of [[0, -GZ, GX, 1], [0, GZ, GX, 1], [-GX, 0, 1, GZ], [GX, 0, 1, GZ]]) {
+  // the water's edge stops you, except along the jetty
+  for (const [x, z, hx, hz] of [[(4.3 - GX) / 2, 90, (GX + 4.3) / 2, 0.3], [(7.7 + GX) / 2, 90, (GX - 7.7) / 2, 0.3], [4.3, 93, 0.1, 3.2], [7.7, 93, 0.1, 3.2], [6, 96.2, 1.8, 0.2], [0, -GZ, GX, 1], [0, GZ, GX, 1], [-GX, 0, 1, GZ], [GX, 0, 1, GZ]]) {
     world.createCollider(RAPIER.ColliderDesc.cuboid(hx, 12, hz).setTranslation(x, 12, z));
   }
 
@@ -226,6 +241,8 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
       if (c - a < 0.02 || y1 - y0 < 0.02) return;
       const mid = (a + c) / 2, L = c - a, hh = y1 - y0, yy = y0 + hh / 2;
       axis === 'x' ? b.box(cx + mid, yy, cz, L, hh, th, bd.tex, bd.color) : b.box(cx, yy, cz + mid, th, hh, L, bd.tex, bd.color);
+      // Concrete plinth hugging the wall foot. Never one slab per building: that hid the real floor and everyone's legs under it
+      if (y0 === 0 && !interior) axis === 'x' ? b.box(cx + mid, 0.14, cz, L, 0.28, th + 0.07, 'concrete', 0x5c5a55, { collide: false, rough: 0.94 }) : b.box(cx, 0.14, cz + mid, th + 0.07, 0.28, L, 'concrete', 0x5c5a55, { collide: false, rough: 0.94 });
     };
     let cur = -len / 2;
     for (const o of [...ops].sort((p, q) => p.at - q.at)) {
@@ -280,9 +297,8 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
         const cx = x + (iw.x1 + iw.x2) / 2, cz = z + (iw.z1 + iw.z2) / 2;
         wallRun(cx, cz, len, axis, (iw.doors ?? []).map(o => ({ ...o, win: false })), Math.min(h, 3.6), { ...bd, tex: 'plaster', color: 0xc8c0a8 }, 0.2, true);
       }
-      b.box(x, 0.03, z, w - 0.2, 0.06, d - 0.2, bd.floor ?? 'concrete', bd.floorColor ?? 0x8a8780, { collide: false });
-      // Foundation plinth, interior steel ceiling rafters & roof coping trim
-      b.box(x, 0.14, z, w + 0.26, 0.28, d + 0.26, 'concrete', 0x5c5a55, { collide: false, rough: 0.94 });
+      flat(bd.floor ?? 'concrete', x, z, w - 0.2, d - 0.2, 0.036, bd.floorColor ?? 0x8a8780, 8);
+      // Interior steel ceiling rafters & roof coping trim
       const beamStep = Math.max(4, Math.round(w / 4));
       for (let bx = -w / 2 + beamStep; bx <= w / 2 - beamStep * 0.6; bx += beamStep) {
         b.box(x + bx, h - 0.12, z, 0.18, 0.22, d - 0.4, 'metal', 0x3b4046, { collide: false, rough: 0.55, metal: 0.6 });
@@ -402,8 +418,9 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
     for (let x = r.x1; x < r.x2; x += 0.75) b.box(x, 0.24, r.z, 0.25, 0.1, 2.6, 'wood', 0x4a3a2a, { collide: false });
     for (const dz of [-0.72, 0.72]) b.box(cx, 0.34, r.z + dz, len, 0.14, 0.09, 'rust', 0x8a8a8a, { collide: false, metal: 0.7, rough: 0.4 });
   }
-  const barrels: ExplosiveBarrel[] = [];
+  const barrels: ExplosiveBarrel[] = [], wildlife: NatureItem[] = [];
   for (const p of level.props) {
+    if ((p.t === 'tree' && natureAssets.fir && natureAssets.pine) || (p.t === 'bush' && natureAssets.shrubs) || (p.t === 'rock' && natureAssets.rocks)) { if (p.z < 86) wildlife.push(p as unknown as NatureItem); continue; }
     if (p.t === 'barrel') {
       const v = Math.sin((p.x * 12.9898 + p.z * 78.233 + 37.7) * 43758.5453);
       if (Math.floor((v - Math.floor(v)) * 4) === 1) {
@@ -414,14 +431,16 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
     buildProp(b, p, glows, terminals);
     if (p.t === 'lightpole') {
       const rot = p.rot ?? 0, lx = p.x + 0.9 * Math.cos(rot), lz = p.z - 0.9 * Math.sin(rot), h = p.h ?? 9;
-      lamps.push({ x: lx, y: h - 0.4, z: lz, color: 0xffd28a, intensity: 14, dist: 22 });
+      lamps.push({ x: lx, y: h - 0.4, z: lz, color: 0xffd28a, intensity: 14, dist: 22, pole: true });
       lampSpots.push({ x: lx, z: lz, r: 9 });
     }
   }
   if (!terminals.end_computer && terminals.supply_truck) {
     buildProp(b, { t: 'terminal', x: 80.5, z: 3.8, rot: Math.PI, id: 'end_computer', color: 0x00f0c8 }, glows, terminals);
   }
+  buildDock(b);
   b.finish();
+  const nature = buildNature(wildlife, scene, world, landY, wild);
 
   if (barrels.length) {
     const barrelInst = new THREE.InstancedMesh(BARREL_MERGED_GEO, materialBatched('rust', 0.46, 0.35), barrels.length);
@@ -456,9 +475,14 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
     scene.add(glowInst);
   }
 
+  // ---------- light pools under lamps (night), sun shafts through doors and skylights (clear dusk), power
+  const poolGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), poolsM = new THREE.InstancedMesh(poolGeo, new THREE.MeshBasicMaterial({ map: gtex, color: 0xffc27a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }), Math.max(1, lampSpots.length));
+  poolsM.frustumCulled = false; poolsM.renderOrder = 24; scene.add(poolsM);
+  const shafts = buildShafts(level, scene), fuseBoxes = [new FuseBox(scene, world, 0, -71, -36.8, 0, 'WEST FUSE BOX'), new FuseBox(scene, world, 1, 43, -42.3, 0, 'EAST FUSE BOX')];
+  let litKey = '';
   const slTarget = new THREE.Vector3(), instM = new THREE.Matrix4(), instS = new THREE.Vector3(), lastCamQ = new THREE.Quaternion(9, 9, 9, 9);
   return {
-    searchlights, terminals, ladders, lamps, spotLights, barrels, doors, alarmPanels, ziplines,
+    fuseBoxes, boat: new THREE.Vector3(6.8, 1.1, 93.5), searchlights, terminals, ladders, lamps, spotLights, barrels, doors, alarmPanels, ziplines,
     setDoorsColliderEnabled(on: boolean) {
       for (const d of doors) d.col.setEnabled(on);
     },
@@ -472,13 +496,21 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
     resetTactical() {
       for (const d of doors) d.reset();
       for (const ap of alarmPanels) ap.reset();
+      for (const f of fuseBoxes) f.reset();
     },
     update(t: number, dt: number, camera?: THREE.Camera, alarmActive = false, guards?: { dead: boolean; pos: THREE.Vector3 }[]) {
-      grass.time.value = t;
+      grass.time.value = t; nature.update(t);
       seaNorm.offset.set(t * 0.018, Math.sin(t * 0.35) * 0.015 - t * 0.025);
       for (let i = 0; i < doors.length; i++) doors[i].update(dt, guards, camera?.position);
       for (let i = 0; i < alarmPanels.length; i++) alarmPanels[i].updateVisual(t, alarmActive);
+      const key = `${env.night}${env.out}${env.ambient}`, relit = key !== litKey;
+      if (relit) {
+        litKey = key; (poolsM.material as THREE.MeshBasicMaterial).opacity = env.night ? 0.2 : 0.04; shafts.visible = env.ambient === 1;
+        lampSpots.forEach((l, i) => { const k = dark(l.x) ? 0 : 17; poolsM.setMatrixAt(i, instM.makeScale(k, k, k).setPosition(l.x, 0.05, l.z)); }); poolsM.instanceMatrix.needsUpdate = true; lastCamQ.set(9, 9, 9, 9);
+        if (glowInst) (glowInst.material as THREE.MeshBasicMaterial).opacity = env.night ? 0.3 : 0.42;
+      }
       for (const s of searchlights) {
+        const off = dark(s.base.x); if (relit) { s.beam.visible = s.pool.visible = !off; s.light.intensity = off ? 0 : env.night ? 1300 : 900; searchlightSpots[s.spotIdx].off = off; } if (off) continue;
         const a = t * 0.35 + s.phase;
         const tx = s.base.x + Math.sin(a) * 30, tz = s.base.z + 22 + Math.cos(a * 0.7) * 14;
         s.light.target.position.set(tx, 0, tz);
@@ -491,7 +523,7 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
       if (glowInst && camera && Math.abs(1 - Math.abs(lastCamQ.dot(camera.quaternion))) > 1e-4) {
         lastCamQ.copy(camera.quaternion);
         for (let i = 0; i < glowPos.length; i++) {
-          const sc = glowScale[i];
+          const sc = dark(glowPos[i].x) ? 0 : glowScale[i];
           instM.compose(glowPos[i], lastCamQ, instS.set(sc, sc, sc));
           glowInst.setMatrixAt(i, instM);
         }
@@ -499,6 +531,40 @@ export function buildLevel(level: LevelDef, scene: THREE.Scene, world: RAPIER.Wo
       }
     },
   };
+}
+
+/** Timber jetty through the south gate, with a rigid boat tied up at the end. */
+function buildDock(b: Batch) {
+  const x = 6, z0 = 78, z1 = 96;
+  b.box(x, 0.24, (z0 + z1) / 2, 3.2, 0.12, z1 - z0, 'wood', 0x7a6650);
+  for (let z = z0 + 0.5; z < z1; z += 3) for (const s of [-1.45, 1.45]) { b.geo(new THREE.CylinderGeometry(0.13, 0.15, 2.4, 10), x + s, 0.1, z, 'wood', 0x4a3c2c); b.geo(new THREE.CylinderGeometry(0.15, 0.15, 0.06, 10), x + s, 1.32, z, 'steel', 0x2c3034); }
+  for (const s of [-1.45, 1.45]) b.box(x + s, 1.0, (z0 + z1) / 2, 0.05, 0.05, z1 - z0 - 1, 'wood', 0x5a4a38, { collide: false });
+  b.box(x, 0.12, z0 - 0.4, 3.2, 0.16, 0.8, 'wood', 0x6c5844);
+  for (const s of [-1, 1]) { b.box(6 + s * 3, 1.6, 70, 0.22, 3.2, 0.22, 'steel', 0x3a3f44); }
+  // boat: two inflated tubes meeting at the bow, a deck, console and outboard
+  const bx = 9.2, bz = 93.5, by = -0.42, tube = (pts: [number, number, number][]) => b.geo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map(p => new THREE.Vector3(...p))), 28, 0.3, 12), bx, by, bz, 'steel', 0x23282c, { rough: 0.8, metal: 0 });
+  tube([[-0.95, -0.12, -2.6], [-1, -0.12, 0], [-0.9, -0.05, 1.7], [0, 0.18, 3.1], [0.9, -0.05, 1.7], [1, -0.12, 0], [0.95, -0.12, -2.6]]);
+  b.box(bx, by - 0.2, bz - 0.4, 1.6, 0.12, 4.4, 'steel', 0x4a5054, { collide: false }); b.box(bx, by + 0.25, bz - 0.5, 0.6, 0.9, 0.5, 'steel', 0x5a6166, { collide: false }); b.box(bx, by + 0.78, bz - 0.35, 0.55, 0.3, 0.04, 'steel', 0x99a6ad, { collide: false, rotX: -0.4 });
+  b.box(bx, by + 0.35, bz - 2.75, 0.42, 0.62, 0.5, 'steel', 0x16181a, { collide: false }); b.box(bx, by - 0.3, bz - 2.85, 0.14, 0.8, 0.2, 'steel', 0x2c3034, { collide: false });
+}
+
+/** Low sun through doorways, and daylight under skylights: soft additive wedges that fade along their length. */
+function buildShafts(level: LevelDef, scene: THREE.Scene) {
+  const pos: number[] = [], col: number[] = [], quad = (p: number[][], a: number[]) => { for (const i of [0, 1, 2, 0, 2, 3]) { pos.push(...p[i]); col.push(a[i], a[i] * 0.72, a[i] * 0.44); } };
+  const sx = -SUN_DIR.x, sz = -SUN_DIR.z, drop = -SUN_DIR.y;
+  for (const bd of level.buildings) {
+    if (bd.open || bd.id === 'gatehouse') continue;
+    for (const o of [...bd.doors.map(d => ({ ...d, lo: 0.05, hi: 2.4 })), ...(bd.windows ?? []).map(d => ({ ...d, lo: 1.1, hi: 2.2 }))]) {
+      const ax = o.side === 'n' || o.side === 's', nx = o.side === 'e' ? -1 : o.side === 'w' ? 1 : 0, nz = o.side === 's' ? -1 : o.side === 'n' ? 1 : 0; if (nx * sx + nz * sz < 0.25) continue;
+      const cx = bd.x - nx * bd.w / 2 + (ax ? o.at : 0), cz = bd.z - nz * bd.d / 2 + (ax ? 0 : o.at), h = o.w / 2 - 0.1, L = Math.min(4.2, (ax ? bd.d : bd.w) * 0.36), k = 0.02;
+      const at = (s: number, y: number, t: number) => [cx + (ax ? s * h : nx * 0.2) + sx * L * t, Math.max(0.03, y + drop * L * t), cz + (ax ? nz * 0.2 : s * h) + sz * L * t];
+      for (const s of [-0.9, -0.6, -0.3, 0, 0.3, 0.6, 0.9]) quad([at(s, o.lo, 0), at(s, o.hi, 0), at(s, o.hi, 1), at(s, o.lo, 1)], [k, k, 0, 0]);
+      for (const y of [o.lo, o.hi]) quad([at(-1, y, 0), at(1, y, 0), at(1, y, 1), at(-1, y, 1)], [k * 1.6, k * 1.6, 0, 0]);
+    }
+    if (bd.skylight) for (let i = -1; i <= 1; i++) { const cx = bd.x + i * bd.w / 3, w = bd.w / 12, d = bd.d / 4, T = bd.h - 0.1, k = 0.011; for (const s of [-1, 0, 1]) { quad([[cx + s * w, T, bd.z - d], [cx + s * w, T, bd.z + d], [cx + s * w * 1.5, 0.05, bd.z + d * 1.2], [cx + s * w * 1.5, 0.05, bd.z - d * 1.2]], [k, k, 0, 0]); quad([[cx - w, T, bd.z + s * d], [cx + w, T, bd.z + s * d], [cx + w * 1.5, 0.05, bd.z + s * d * 1.2], [cx - w * 1.5, 0.05, bd.z + s * d * 1.2]], [k, k, 0, 0]); } }
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false })); m.renderOrder = 26; m.frustumCulled = false; scene.add(m); return m;
 }
 
 function mergeWire(g: THREE.BufferGeometry[]) {

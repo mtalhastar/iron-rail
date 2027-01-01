@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "game-feel": {
+      "source": "gamedev-skills/awesome-gamedev-agent-skills",
+      "sourceType": "github",
+      "skillPath": "skills/disciplines/game-feel/SKILL.md",
+      "computedHash": "b155d48312ecb71dd3624815d938cc5659ed930812e9270158b95296aced60bf"
+    }
+  }
+}

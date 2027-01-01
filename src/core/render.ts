@@ -20,11 +20,14 @@ import {
 // @ts-expect-error n8ao ships no types
 import { N8AOPostPass } from 'n8ao';
 import { audio } from './audio';
-import { SUN_DIR, tameSky } from './atmosphere';
+import { feel } from './feel';
+import { SUN_DIR, WET, tameSky } from './atmosphere';
+import { LOOKS, Rain, lightDir, skyDome, type Conditions, type Look } from './weather';
+import { dark, env } from '../world/lighting';
 
 export type Quality = 'low' | 'medium' | 'high' | 'ultra';
 export type UpscaleMode = 'auto' | 'quality' | 'native';
-export interface LampSource { x: number; y: number; z: number; color: number; intensity: number; dist: number; }
+export interface LampSource { x: number; y: number; z: number; color: number; intensity: number; dist: number; /** Outdoor lamp: matters more at night. */ pole?: boolean; }
 export const isTouch = matchMedia('(pointer: coarse)').matches;
 const reducedMotionMQ = matchMedia('(prefers-reduced-motion: reduce)');
 let reducedMotionCached = reducedMotionMQ.matches;
@@ -264,14 +267,14 @@ export class Renderer {
     tameSky(envSky.material, 2.6);
     envScene.add(envSky);
     scene.environment = pm.fromScene(envScene, 0, 0.1, 1000).texture;
-    scene.environmentIntensity = 0.96;
+    scene.environmentIntensity = 0.96; this.envs.dusk = scene.environment; this.sky = sky; scene.add(this.dome);
     pm.dispose(); envSky.geometry.dispose(); envSky.material.dispose();
 
     scene.fog = new THREE.FogExp2(0x8a7f84, 0.0026);
     scene.background = null;
-    scene.add(new THREE.HemisphereLight(0xb4bfdc, 0x74604a, 1.5));
+    this.hemi = new THREE.HemisphereLight(0xb4bfdc, 0x74604a, 1.5); scene.add(this.hemi);
     // Cool sky bounce from opposite the sun: keeps shaded walls readable instead of black
-    const fill = new THREE.DirectionalLight(0x9aaede, 0.7); fill.position.set(-sunDir.x, 0.55, -sunDir.z); scene.add(fill);
+    const fill = new THREE.DirectionalLight(0x9aaede, 0.7); fill.position.set(-sunDir.x, 0.55, -sunDir.z); scene.add(fill); this.fill = fill;
     this.sun = new THREE.DirectionalLight(0xffa35c, 4.8);
     this.sunOffset.copy(sunDir).multiplyScalar(120);
     this.sun.castShadow = true;
@@ -306,6 +309,27 @@ export class Renderer {
       this.gl.setSize(innerWidth, innerHeight);
       this.composer?.setSize(innerWidth, innerHeight);
     });
+  }
+
+  private sky!: THREE.Object3D; private dome = skyDome(); private envs: Partial<Record<Conditions, THREE.Texture>> = {}; private hemi!: THREE.HemisphereLight; private fill!: THREE.DirectionalLight; private rain?: Rain;
+  conditions: Conditions = 'dusk'; look: Look = LOOKS.dusk; private boltT = 14; private flashT = 0; private skyT = 0;
+  /** Roof boxes keep the rain outside. */
+  setRoofs(roofs: { x: number; z: number; w: number; d: number; h: number }[]) { this.rain = new Rain(this.scene, roofs); }
+  /** Switch time of day and weather: sky, reflections, lights, fog and rain, plus what guards can see and hear. */
+  setConditions(c: Conditions) {
+    this.conditions = c; const l = this.look = LOOKS[c], painted = c !== 'dusk', u = this.dome.material.uniforms;
+    this.sky.visible = !painted; this.dome.visible = painted; u.top.value.setHex(l.top); u.hor.value.setHex(l.hor); u.night.value = l.night ? 1 : 0; u.cloud.value = l.rain ? 1 : 0;
+    if (!this.envs[c]) { const pm = new THREE.PMREMGenerator(this.gl), s = new THREE.Scene(), d = skyDome(); d.visible = true; for (const k in u) d.material.uniforms[k].value = u[k].value; d.material.vertexShader = 'varying vec3 vD; void main() { vD = position; gl_Position = projectionMatrix * viewMatrix * vec4( position * 100.0, 1.0 ); }'; s.add(d); this.envs[c] = pm.fromScene(s, 0.02, 0.1, 1000).texture; pm.dispose(); d.material.dispose(); d.geometry.dispose(); }
+    const was = this.scene.environment, now = this.envs[c]!; this.scene.environment = now; this.scene.environmentIntensity = l.env;
+    this.scene.traverse(o => { const m = (o as THREE.Mesh).material; for (const x of (Array.isArray(m) ? m : m ? [m] : []) as THREE.MeshStandardMaterial[]) if (x.envMap && x.envMap === was) x.envMap = now; });
+    this.hemi.color.setHex(l.hemiSky); this.hemi.groundColor.setHex(l.hemiGnd); this.hemi.intensity = l.hemiI; this.fill.intensity = l.fill; this.sun.color.setHex(l.sun); this.sun.intensity = l.sunI; this.sunOffset.copy(lightDir(l)).multiplyScalar(120);
+    const fog = this.scene.fog as THREE.FogExp2; fog.color.setHex(l.fog); fog.density = l.fogD; WET.value = l.rain ? 1 : 0; Object.assign(env, { ambient: l.ambient, sight: l.sight, hearing: l.hearing, night: l.night }); this.gl.toneMappingExposure = l.exposure;
+    this.rain?.set(l.rain, l.night, this.quality === 'low' ? 0.35 : this.quality === 'medium' ? 0.6 : 1); if (this.dust) (this.dust.material as THREE.PointsMaterial).opacity = c === 'dusk' ? 0.34 : 0; this.lastShadowPos.set(1e9, 0, 1e9);
+  }
+  private weather(dt: number) {
+    if (!this.dome.visible) return; const u = this.dome.material.uniforms; u.t.value = this.skyT += dt; this.rain?.update(dt, this.camera, innerHeight * this.gl.getPixelRatio());
+    if (this.look.rain) { if ((this.boltT -= dt) <= 0) { this.boltT = 16 + Math.random() * 26; this.flashT = 0.42; audio.thunder(); } }
+    this.flashT = Math.max(0, this.flashT - dt); const k = this.flashT > 0 ? Math.max(0, Math.sin(this.flashT * 30)) * this.flashT * 1.7 * (feel.reduceFlash ? 0.25 : 1) : 0; u.flash.value = k; this.hemi.intensity = this.look.hemiI * (1 + k * 3);
   }
 
   compile(scene: THREE.Scene, camera: THREE.Camera) { this.gl.compile(scene, camera); }
@@ -364,7 +388,7 @@ export class Renderer {
     this.gl.shadowMap.needsUpdate = true;
     if (this.dust) this.dust.visible = q !== 'low';
     this.gl.toneMapping = q === 'low' ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
-    this.gl.toneMappingExposure = 0.84;
+    this.gl.toneMappingExposure = this.look.exposure; this.rain?.set(this.look.rain, this.look.night, q === 'low' ? 0.35 : q === 'medium' ? 0.6 : 1);
     this.rebuildLightPool();
     this.composer?.dispose(); this.composer = undefined;
     this.postFx = undefined;
@@ -445,7 +469,7 @@ export class Renderer {
     const n = this.lightPool.length; if (!n || !this.lampSources.length) return;
     for (let k = 0; k < n; k++) { this.bestIdx[k] = -1; this.bestD2[k] = 75 * 75; }
     for (let i = 0; i < this.lampSources.length; i++) {
-      const s = this.lampSources[i], dx = s.x - focus.x, dz = s.z - focus.z, d2 = dx * dx + dz * dz;
+      const s = this.lampSources[i]; if (dark(s.x)) continue; const dx = s.x - focus.x, dz = s.z - focus.z, d2 = dx * dx + dz * dz;
       if (d2 >= this.bestD2[n - 1]) continue;
       let pos = n - 1;
       while (pos > 0 && d2 < this.bestD2[pos - 1]) {
@@ -458,7 +482,7 @@ export class Renderer {
       if (idx < 0) { pl.intensity = 0; continue; }
       const s = this.lampSources[idx], fade = Math.max(0, 1 - this.bestD2[k] / (75 * 75));
       pl.position.set(s.x, s.y, s.z); pl.color.setHex(s.color); pl.distance = s.dist;
-      pl.intensity = s.intensity * Math.min(1, fade * 2.5);
+      pl.intensity = s.intensity * Math.min(1, fade * 2.5) * (s.pole ? this.look.lamp : 1);
     }
   }
 
@@ -537,7 +561,7 @@ export class Renderer {
       this.postFx.setParams(mx, my, radial, sharp, this.thermalBlend, innerWidth * pr, innerHeight * pr);
     }
 
-    this.updateLights(dt, focus);
+    this.updateLights(dt, focus); this.weather(dt);
     if (this.dust && this.dust.visible && this.dustArr && (this.frameCount & 1) === 0) {
       const ddt = dt * 2;
       this.dustT += ddt;

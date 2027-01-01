@@ -52,6 +52,7 @@ class Music {
   private schedule() {
     const c = this.ctx!; if (c.state !== 'running') return;
     const ahead = c.currentTime + 0.3;
+    if (this.enabled) this.master!.gain.setTargetAtTime(this.volume * audio.duck, c.currentTime, 0.25);
     // intensity eases up fast, down slowly (tension lingers after a fight)
     this.level += (this.target - this.level) * (this.target > this.level ? 0.08 : 0.012);
     this.pulseBus!.gain.setTargetAtTime(Math.max(0, (this.level - 0.15) / 0.85) * 0.9, c.currentTime, 0.5);

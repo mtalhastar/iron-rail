@@ -13,6 +13,8 @@ const STANCE = {
   prone:  { height: 0.5, eye: 0.45, speed: 0.95 },
 };
 const RADIUS = 0.35, SPRINT = 7.1, GRAVITY = -20, JUMP = 6.5;
+/** Collision shape exactly `h` tall. A 0.35 m capsule cannot be shorter than 0.7 m, so lying down uses a flat rounded disc; a capsule there sank into the floor. */
+const bodyShape = (h: number): RAPIER.Shape => h >= 2 * RADIUS + 0.02 ? new RAPIER.Capsule((h - 2 * RADIUS) / 2, RADIUS) : new RAPIER.RoundCylinder(h / 2 - 0.1, RADIUS - 0.1, 0.1);
 
 export class Player {
   pos = new THREE.Vector3(0, 1, 30);
@@ -75,7 +77,7 @@ export class Player {
     this.health = s.health; this.stamina = s.stamina; this.medkits = s.medkits;
     this.yaw = s.yaw; this.pitch = s.pitch;
     this.stance = 'stand'; this.height = STANCE.stand.height;
-    this.col.setShape(new RAPIER.Capsule((this.height - 2 * RADIUS) / 2, RADIUS));
+    this.col.setShape(bodyShape(this.height));
     this.setStance(s.stance);
     this.eye = STANCE[this.stance].eye;
     this.teleport(s.x, s.y, s.z);
@@ -87,11 +89,12 @@ export class Player {
   get camPos() { return this.camera.position; }
   vel = new THREE.Vector3(); private prev = new THREE.Vector3();
   private upRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 1, z: 0 });
+  private downRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
   private leanRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 });
 
   constructor(private world: RAPIER.World, private camera: THREE.PerspectiveCamera) {
     this.body = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(this.pos.x, this.pos.y, this.pos.z));
-    this.col = world.createCollider(this.capsule(this.height), this.body);
+    this.col = world.createCollider(new RAPIER.ColliderDesc(bodyShape(this.height)), this.body);
     this.cc = world.createCharacterController(0.02);
     this.cc.setSlideEnabled(true);
     this.cc.enableAutostep(0.4, 0.2, false);
@@ -111,15 +114,13 @@ export class Player {
     this.pitch = 0; this.yaw = yaw; this.lean = 0; this.leanOffset = 0; this.vel.set(0, 0, 0);
     if (this.stance !== 'stand') {
       this.stance = 'stand'; this.height = STANCE.stand.height;
-      this.col.setShape(new RAPIER.Capsule((this.height - 2 * RADIUS) / 2, RADIUS));
+      this.col.setShape(bodyShape(this.height));
     }
     this.eye = STANCE.stand.eye;
     this.teleport(x, y, z);
     this.camera.rotation.order = 'YXZ'; this.camera.rotation.set(0, yaw, 0);
     this.camera.position.set(x, y + this.eye, z);
   }
-  private capsule(h: number) { const half = Math.max(0.01, (h - 2 * RADIUS) / 2); return RAPIER.ColliderDesc.capsule(half, RADIUS); }
-
   private setStance(s: Stance) {
     if (s === this.stance) return;
     const h = STANCE[s].height;
@@ -129,7 +130,9 @@ export class Player {
       if (probe) return;
     }
     this.stance = s; this.height = h;
-    this.col.setShape(new RAPIER.Capsule(Math.max(0.01, (h - 2 * RADIUS) / 2), RADIUS));
+    this.col.setShape(bodyShape(h));
+    // Re-centre now: otherwise the new shape spends a frame half inside the floor (getting up) or in the air (lying down)
+    this.body.setTranslation({ x: this.pos.x, y: this.pos.y + h / 2, z: this.pos.z }, true); this.world.propagateModifiedBodyPositionsToColliders();
   }
 
   update(dt: number, input: Input) {
@@ -238,6 +241,12 @@ export class Player {
     if (m.y < this.desired.y - 1e-4 && this.vy > 0) this.vy = 0;
 
     this.pos.x += m.x; this.pos.y += m.y; this.pos.z += m.z;
+    // The controller creeps a few mm into the floor per slide, which adds up when crawling: never let the feet end up under what is below us
+    if (this.vy <= 0) {
+      this.downRay.origin.x = this.pos.x; this.downRay.origin.y = this.pos.y + 0.25; this.downRay.origin.z = this.pos.z;
+      const fl = this.world.castRay(this.downRay, 0.25, false, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, this.col);
+      if (fl && fl.timeOfImpact > 0.01) this.pos.y = Math.max(this.pos.y, this.pos.y + 0.25 - fl.timeOfImpact + 0.015);
+    }
 
     // Realistic physical footsteps & stance-specific cloth/crawl/landing foley + eased visual landing dip
     const wasAir = this.airT > 0.24;

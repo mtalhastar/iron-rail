@@ -1,3 +1,4 @@
+import { Samples } from './samples';
 import { Footsteps, type StepMode, type Surface } from './footsteps';
 
 export type WeaponFoleyStage =
@@ -131,8 +132,40 @@ class AudioBus {
     o.start(t0); o.stop(t0 + dur + 0.015);
   }
 
+  private bankRef?: Samples;
+  get bank() { return (this.bankRef ??= new Samples(this.ensure())); }
+  /** 1 outdoors at dusk; rain lowers it (wet air and noise floor). */
+  private at(p?: { x: number; z: number }) {
+    const l = this.listener; if (!p || !l) return { d: 0, pan: 0 };
+    const dx = p.x - l.pos.x, dz = p.z - l.pos.z, d = Math.hypot(dx, dz); return { d, pan: d > 0.5 ? ((dx * Math.cos(l.yaw) - dz * Math.sin(l.yaw)) / d) * 0.85 : 0 };
+  }
+  /** Recorded shot. Distance rolls off the highs and adds yard echo. Returns false until the recordings are in. */
+  private gun(name: string, vol: number, pan = 0, dist = 0, wet = 0.35, rate = 1) {
+    const c = this.ensure(), g = c.createGain(), f = c.createBiquadFilter(), p = c.createStereoPanner(); f.type = 'lowpass'; f.frequency.value = Math.max(900, 19000 * Math.exp(-dist / 48)); g.gain.value = vol * (0.93 + Math.random() * 0.1); p.pan.value = pan;
+    if (!this.bank.play('sfx', this.bank.pick('sfx', name), f, rate * (0.97 + Math.random() * 0.06), dist / 343)) return false;
+    f.connect(g).connect(p).connect(this.bus!); if (this.verbSend) { const w = c.createGain(); w.gain.value = wet + Math.min(0.6, dist / 90); p.connect(w).connect(this.verbSend); } return true;
+  }
+  /** A guard's gun going off somewhere in the yard. */
+  gunAt(kind: 'rifle' | 'sniper', p: { x: number; z: number }) {
+    const { d, pan } = this.at(p);
+    if (kind === 'sniper') { if (!this.gun('sups', 0.75 / (1 + d / 60), pan, d * 0.4, 0.15)) this.sniperSuppressed(Math.max(0.45, 1.1 - d / 160), pan); }
+    else if (!this.gun('ak', 0.85 / (1 + d / 32), pan, d)) this.rifle(Math.max(0.08, 0.55 - d / 120), pan);
+  }
+  /** Speech from a place: quieter, duller and more echoey with distance. Music ducks under it. */
+  speak(file: string, id: string, p: { x: number; z: number } | null, vol = 1, range = 46) {
+    const { d, pan } = this.at(p ?? undefined), c = this.ensure(), g = c.createGain(), f = c.createBiquadFilter(), sp = c.createStereoPanner(); if (p && d > range) return null;
+    g.gain.value = p ? (vol * Math.pow(1 - d / range, 1.15)) / (1 + d / 22) : vol; f.type = 'lowpass'; f.frequency.value = p ? Math.max(1500, 15000 * Math.exp(-d / 24)) : 16000; sp.pan.value = pan;
+    const h = this.bank.play(file, id, f, p ? 0.985 + Math.random() * 0.03 : 1); if (!h) return null;
+    f.connect(g).connect(sp).connect(this.bus!); if (p && this.verbSend) { const w = c.createGain(); w.gain.value = 0.12 + Math.min(0.5, d / 60); sp.connect(w).connect(this.verbSend); }
+    this.duckUntil = Math.max(this.duckUntil, c.currentTime + h.len); return h;
+  }
+  /** Music reads this: 1 normally, lower while somebody is talking. */
+  duckUntil = 0;
+  get duck() { return this.ctx && this.ctx.currentTime < this.duckUntil ? 0.45 : 1; }
+
   // ---- Firearms with punchy sub-bass, supersonic crack, mechanical bolt clack & outdoor yard reverb
   pistolSuppressed() {
+    if (this.gun('sup', 0.62, 0, 0, 0.06)) { this.noise(0.028, 5400, 2.2, 0.07, 'bandpass', 3200, 0, 0.04); return; }
     // Tight baffle "thwip" + muted sub thump + crisp metallic slide cycle clack
     this.noise(0.075, 2400, 1.4, 0.34, 'bandpass', 620, 0, 0, 0.08);
     this.tone(165, 0.052, 0.24, 'triangle', 58);
@@ -140,6 +173,7 @@ class AudioBus {
     this.tone(1850, 0.018, 0.06, 'sine', 1100, 0.035);
   }
   rifle(v = 1, pan = 0) {
+    if (this.gun('ak', 0.95 * v, pan, 0, 0.4)) { this.tone(118, 0.1, 0.3 * v, 'sine', 40, 0, pan); return; }
     // Sharp supersonic crack + chest punch + bolt carrier slap + coastal yard slapback tail
     this.noise(0.045, 4800, 0.9, 0.92 * v, 'bandpass', 1400, pan, 0, 0.85);
     this.noise(0.32, 3200, 0.65, 0.95 * v, 'lowpass', 220, pan, 0.004, 0.95);
@@ -147,17 +181,20 @@ class AudioBus {
     if (v > 0.7) this.noise(0.03, 5800, 2.4, 0.18 * v, 'bandpass', 3600, pan, 0.042);
   }
   smg(v = 0.75) {
+    if (this.bank.has('sfx')) { this.gun('smg', 0.5 * v, 0, 40, 0.1); return; }
     this.noise(0.038, 5100, 1.0, 0.76 * v, 'bandpass', 1650, 0, 0, 0.72);
     this.noise(0.21, 3800, 0.75, 0.74 * v, 'lowpass', 340, 0, 0.003, 0.78);
     this.tone(158, 0.085, 0.44 * v, 'sawtooth', 48);
     this.noise(0.024, 6200, 2.6, 0.15 * v, 'bandpass', 4100, 0, 0.032);
   }
   shotgun() {
+    if (this.gun('sg', 1.05, 0, 0, 0.5)) { this.tone(84, 0.18, 0.5, 'sine', 30); return; }
     this.noise(0.06, 3600, 0.7, 1.15, 'bandpass', 950, 0, 0, 1.1);
     this.noise(0.48, 2500, 0.52, 1.25, 'lowpass', 130, 0, 0.005, 1.15);
     this.tone(92, 0.21, 0.85, 'sawtooth', 28, 0, 0, 0.45);
   }
   sniper(v = 1, pan = 0) {
+    if (this.gun(v < 0.9 ? 'acp' : 'snp', 1.05 * v, pan, 0, 0.5)) { this.tone(100, 0.16, 0.45 * v, 'sine', 32, 0, pan); return; }
     // Thunderous SVD Dragunov 7.62x54R crack + deep low-end cannon + long rolling yard echo
     this.noise(0.055, 5600, 0.85, 1.15 * v, 'bandpass', 1600, pan, 0, 1.25);
     this.noise(0.56, 2900, 0.55, 1.2 * v, 'lowpass', 145, pan, 0.004, 1.35);
@@ -170,6 +207,7 @@ class AudioBus {
 
   /** Suppressed marksman rifle: heavy muffled thump and gas hiss, bolt clack, faint downrange crack. No boom, no yard echo. */
   sniperSuppressed(v = 1, pan = 0) {
+    if (this.gun('sups', 0.7 * v, pan, 0, 0.1)) { this.noise(0.035, 4300, 2.4, 0.1 * v, 'bandpass', 2700, pan, 0.07); return; }
     this.noise(0.13, 1500, 0.9, 0.42 * v, 'bandpass', 380, pan, 0, 0.1);
     this.tone(118, 0.085, 0.34 * v, 'triangle', 44, 0, pan);
     this.noise(0.022, 5200, 1.8, 0.1 * v, 'bandpass', 2600, pan, 0.012, 0.18);
@@ -301,7 +339,6 @@ class AudioBus {
     this.noise(0.08, 2800, 1.8, 0.08, 'bandpass', on ? 4400 : 1200);
   }
 
-  voice() { this.tone(220, 0.12, 0.08, 'sawtooth', 180); }
   empty() { this.tone(1450, 0.024, 0.15, 'triangle', 880); this.noise(0.018, 4600, 2.8, 0.12, 'bandpass'); }
   hit() { this.tone(1350, 0.045, 0.13, 'sine', 950); }
   headshot() { this.tone(2150, 0.065, 0.2, 'triangle', 1450); this.tone(980, 0.08, 0.16, 'sine', 420, 0.02); this.noise(0.045, 5200, 2, 0.16, 'bandpass'); }
@@ -322,7 +359,21 @@ class AudioBus {
   cameraBreak() { this.noise(0.22, 4600, 1.6, 0.42, 'bandpass', 1200, 0, 0, 0.4); this.tone(1600, 0.09, 0.18, 'sawtooth', 260); }
   tag() { this.tone(1320, 0.045, 0.09, 'sine', 1760); this.tone(1980, 0.055, 0.08, 'sine', 2040, 0.045); }
   truckStart() { this.tone(68, 0.45, 0.35, 'sawtooth', 92); this.tone(86, 1.1, 0.32, 'sawtooth', 112, 0.38); this.noise(1.2, 420, 0.8, 0.35, 'lowpass', 220); }
-  impact() { this.noise(0.075, 2600, 2, 0.22, 'bandpass'); }
+  /** Bullet strike, by what it hit. */
+  impact(kind: 'hard' | 'metal' | 'wood' | 'dirt' = 'hard') {
+    if (kind === 'metal') { this.noise(0.05, 4200, 2, 0.24, 'bandpass'); this.tone(1700 + Math.random() * 900, 0.16, 0.09, 'triangle', 900); if (Math.random() < 0.3) this.tone(3200, 0.34, 0.045, 'sine', 1100, 0.02); }
+    else if (kind === 'wood') { this.noise(0.06, 1500, 1.6, 0.26, 'bandpass', 700); this.tone(210, 0.06, 0.14, 'triangle', 120); }
+    else if (kind === 'dirt') { this.noise(0.11, 750, 0.9, 0.3, 'lowpass', 260); this.noise(0.16, 3200, 1, 0.05, 'bandpass', undefined, 0, 0.05); }
+    else { this.noise(0.06, 2600, 1.6, 0.24, 'bandpass'); this.noise(0.12, 5200, 2, 0.06, 'bandpass', undefined, 0, 0.03); }
+  }
+  /** Bullet or blade into a body: a dull wet thud, kept low. */
+  flesh(at?: { x: number; z: number }) { const { d, pan } = this.at(at), v = 1 / (1 + d / 18); this.noise(0.07, 620, 1, 0.34 * v, 'lowpass', 180, pan); this.noise(0.09, 1700, 1.4, 0.11 * v, 'bandpass', 700, pan, 0.012); }
+  /** A body hitting the ground: gear, then weight. */
+  bodyFall(at: { x: number; z: number }) { const { d, pan } = this.at(at), v = Math.max(0, 1 - d / 40); this.noise(0.16, 420, 0.8, 0.4 * v, 'lowpass', 110, pan); this.noise(0.08, 2600, 1.4, 0.1 * v, 'bandpass', 1400, pan, 0.03); this.tone(74, 0.12, 0.3 * v, 'sine', 40, 0, pan); }
+  /** Recorded ambience loop, once loaded. */
+  loop(name: 'wind' | 'rain') { return this.bank.loops[name]; }
+  powerDown() { this.tone(100, 1.5, 0.3, 'sawtooth', 24); this.noise(0.25, 1800, 1, 0.3, 'bandpass', 300); this.tone(50, 0.9, 0.2, 'sine', 20, 0.1); }
+  thunder() { const t = 0.2 + Math.random() * 1.6; this.noise(1.5, 220, 0.5, 0.5, 'lowpass', 60, Math.random() - 0.5, t, 0.8); this.noise(1.5, 110, 0.5, 0.45, 'lowpass', 40, Math.random() - 0.5, t + 0.7, 0.8); }
   pin() { this.tone(1800, 0.05, 0.2, 'triangle'); }
   bounce() { this.tone(700, 0.05, 0.16, 'triangle', 300); }
   explosion() {
@@ -334,7 +385,7 @@ class AudioBus {
   listener?: { pos: { x: number; y: number; z: number }; yaw: number };
   surfaceAt: (x: number, y: number, z: number) => Surface = () => 'gravel';
   private feet?: Footsteps;
-  initFootsteps() { if (!this.feet) this.feet = new Footsteps(this.ensure(), this.bus!); }
+  initFootsteps() { this.bank.load(); if (!this.feet) this.feet = new Footsteps(this.ensure(), this.bus!, this.bank); }
   step(v: number, mode: StepMode | boolean = false, surface?: Surface) {
     if (v < 0.01) return;
     this.initFootsteps();

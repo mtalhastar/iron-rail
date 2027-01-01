@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { RAPIER } from '../core/physics';
 
 /** Practice dummies, guards, and shootable security cameras implement Hittable. */
-export interface Hittable { hp: number; mesh: THREE.Object3D; readonly isHead?: (hitY: number) => boolean; takeHit(dmg: number, head: boolean, from?: THREE.Vector3, isBlast?: boolean): void; }
+export interface Hittable { hp: number; mesh: THREE.Object3D; readonly isHead?: (hitY: number) => boolean; takeHit(dmg: number, head: boolean, from?: THREE.Vector3, isBlast?: boolean): void; /** Told where a round struck and its direction just before takeHit. */ hitAt?(p: THREE.Vector3, dir: THREE.Vector3, power?: number): void; }
 export class Dummy implements Hittable {
   hp = 100; mesh: THREE.Group; private flash = 0; private deadT = 0; head: THREE.Mesh; body: THREE.Mesh;
   constructor(scene: THREE.Scene, world: RAPIER.World, public x: number, public z: number, registry: Map<number, Hittable>) {

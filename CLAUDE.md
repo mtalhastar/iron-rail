@@ -41,6 +41,9 @@ Build plan and phase checklist: [PLAN.md](PLAN.md). Read it before picking up "n
 - Ground layers in the level JSON are flat planes a few mm apart. `levelBuilder.ts` gives each its own height (rank x 1.5 mm) and polygon offset; keep that when adding ground patches or they z-fight (flicker).
 - Desktop uses `logarithmicDepthBuffer`; touch devices do not (too slow on mobile GPUs) and rely on the polygon offsets.
 - Aiming: every gun's sight line is `GLB_WEAPON_SPECS[id].sight.y` in `gunModels.ts` (measured from the GLB, holder metres); `buildSights` fits iron / ring / reflex sights on it and `aimPos` centres it on the camera. Never tune `aimPos` by eye. Reflex dots are drawn on the true aim axis (`aimDot`). `flip: true` overrides the muzzle auto-detector (needed for sniper.glb).
+- The AKM and Dragunov (player and guards) are built in `weapons/sculpted.ts` in real metres, not from GLBs; `attachSculpt` in `gunModels.ts` wires them up. Keep bevels under 6 mm on parts with holes or the cutouts fill in.
+- Floors: collision is y = 0 everywhere. Never lay a visible slab across a whole building (a 28 cm one hid prone players, boots and bodies). `Player.update` clamps the feet to the floor because Rapier's controller creeps downward while crawling.
+- `ragdoll.ts` `relax()` rolls the trunk flat and eases limbs into a random sprawl; without it bodies settle as crumpled balls.
 - Suppressed guns set `suppressed` in `defs.ts` (sound, flash, impact noise); `noise` is still the guard hearing radius.
 - Alarm: `DIFF.squads` caps barracks squads for the whole mission. Breaking any box stops a live alarm (20 s before it can be raised again); all cameras or all boxes down = `reinforcementsCut`; all boxes = `alarmDisabled`. The timed END-hack waves in `mission.ts` are separate and finite.
 - Guards move and animate every frame at any distance. Only perception is throttled when far (`senseT`); throttling `Guard.update` itself makes them stutter.

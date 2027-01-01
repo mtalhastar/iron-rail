@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { RAPIER } from '../core/physics';
 import { canSee, type Ctx } from './perception';
 import { DIFF, VISION } from './config';
-import { lightLevel } from '../world/lighting';
+import { env, lightLevel } from '../world/lighting';
 import { audio } from '../core/audio';
 import { emitNoise } from '../core/noise';
 import type { Hittable } from '../weapons/targets';
@@ -51,17 +51,20 @@ export class SecurityCamera implements Hittable {
       this.onDestroy?.(this);
     }
   }
+  /** Power cut: blind until the fuse box is fixed. */
+  offline = false;
+  setOffline(on: boolean) { if (on === this.offline) return; this.offline = on; if (this.disabled) return; this.beam.visible = !on; this.awareness = 0; if (on) this.ledMat.color.setHex(0x222222); }
   disable() { this.disabled = true; this.awareness = 0; this.ledMat.color.setHex(0x222222); this.beam.visible = false; }
   reset() {
     this.hp = 20; this.disabled = false; this.destroyed = false; this.awareness = 0;
-    this.tagged = false; this.tagProgress = 0; this.head.rotation.x = 0;
+    this.tagged = false; this.tagProgress = 0; this.head.rotation.x = 0; this.offline = false;
     this.ledMat.color.setHex(0xff2020); this.beamMat.color.setHex(0xff3030); this.beamMat.opacity = 0.04; this.beam.visible = true;
   }
   update(dt: number, ctx: Ctx, alarm: () => void) {
     this.head.rotation.y = this.yaw;
-    if (this.disabled) return;
+    if (this.disabled || this.offline) return;
     this.t += dt; this.yaw = this.baseYaw + Math.sin(this.t * 0.5) * this.sweep;
-    if (canSee(ctx, this._eye, this.yaw, VISION.cameraFov, VISION.cameraRange)) {
+    if (canSee(ctx, this._eye, this.yaw, VISION.cameraFov, VISION.cameraRange * env.sight)) {
       this.awareness += 60 * DIFF.meter * lightLevel(ctx.player.pos) * (ctx.player.stance === 'stand' ? 1 : 0.5) * dt;
       if (this.awareness >= 100) { this.awareness = 100; alarm(); }
     } else this.awareness = Math.max(0, this.awareness - 20 * dt);

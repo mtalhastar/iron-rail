@@ -219,6 +219,13 @@ body.started #menu .cap,body.showctrl #menu .cap{display:none}
 #menu .opt{font-size:12px;color:var(--dim);font-style:italic;margin:0 0 4px}
 #bestBadge{display:inline-block;margin:6px 0 2px;padding:3px 10px;border:1px solid rgba(255,194,74,.3);border-radius:3px;background:rgba(255,194,74,.08);font:700 10px var(--mono);letter-spacing:.18em;color:var(--amber)}
 #bestBadge:empty{display:none}
+#alert{position:absolute;top:50px;left:50%;transform:translateX(-50%);padding:3px 12px;border:1px solid var(--line);border-radius:3px;background:rgba(8,12,11,.5);font:700 10px var(--mono);letter-spacing:.24em;color:var(--dim);display:none;white-space:nowrap}
+#alert.l1{color:var(--amber);border-color:#ffc24a66}#alert.l2{color:#ff8f4a;border-color:#ff8f4a88}
+.board{list-style:none;margin:8px 0 0;padding:0;font:600 11px var(--mono);letter-spacing:.06em;color:var(--dim)}
+.board li{display:grid;grid-template-columns:52px 92px 48px 1fr;gap:8px;padding:3px 0}.board li b{color:#e8ece9}.board li.me{color:var(--amber)}.board li.me b{color:var(--amber)}.board em{font-style:normal;color:#7fd6a0}
+.board:empty{display:none}#stats .board{grid-column:1/-1;width:100%;max-width:420px;margin:10px auto 0;text-align:left}
+.chal{grid-column:1/-1;width:100%;display:flex;gap:10px;justify-content:center;font:700 10px var(--mono)!important;letter-spacing:.14em}.chal span{padding:4px 10px;border:1px solid var(--line);border-radius:3px;color:var(--dim)}.chal span.on{color:#7fd6a0;border-color:#7fd6a088}
+body.m2 #condSeg{display:none}
 .seg{display:flex;align-items:center;gap:8px;margin-top:10px;font:600 10px var(--mono);letter-spacing:.2em;color:var(--dim);flex-wrap:wrap}
 .seg .lbl{width:88px}
 .seg button{cursor:pointer;padding:6px 11px;border:1px solid var(--line);background:transparent;border-radius:3px;font:700 10px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
@@ -349,6 +356,7 @@ body.touch:has(#radarWrap.off) #hudr{right:calc(8px + var(--sar))}
   <div id="radarWrap"><canvas id="radar" width="140" height="140"></canvas></div>
   <div id="killfeed"></div>
   <div id="alarm">ALARM · REINFORCEMENTS INBOUND</div>
+  <div id="alert"></div>
   <div id="holdout"><div id="holdoutTxt">END PROTOCOL ACTIVATING · 3:00</div><div id="holdoutBar"><i></i></div></div>
   <div id="fps"></div>
   <div id="cross"><i></i><i></i><i></i><i></i><b></b></div><div id="hit"></div><div id="detect"><b></b></div><div id="reload">RELOADING</div><div id="breath">STEADY</div>
@@ -379,15 +387,18 @@ body.touch:has(#radarWrap.off) #hudr{right:calc(8px + var(--sar))}
 <div id="win" class="screen"><h1>MISSION COMPLETE</h1><div class="sub">Protocol END complete. The truck is through the gate. John out.</div><div id="stats"></div><button class="btn" id="playAgainBtn">PLAY AGAIN</button></div>
 <div id="dead" class="screen"><h1>MISSION FAILED</h1><div class="sub">Stay low, move through shadow, and keep cover between you and the towers.</div><button class="btn" id="retryBtn">RETRY</button></div>
 <div id="loading"><div style="width:min(440px,84vw);text-align:center"><div class="t">IRON RAIL</div><div class="s">OPERATION · DUSK INSERTION</div><div id="loadbar"><i></i></div><div id="loadtext">Loading…</div></div></div>
-<div id="menu"><div class="cap"><b>COASTAL FREIGHT YARD</b>DUSK · 20 HOSTILES · 3 SNIPERS · 5 ALARM PANELS · 7 WEAPONS</div><div class="wrap">
+<div id="menu"><div class="cap"><b>COASTAL FREIGHT YARD</b><span id="menuCap">DUSK</span></div><div class="wrap">
   <div>
     <div class="orient-tip touchonly" role="note"><span>⟳ Rotate phone sideways for best tactical view</span><button type="button" class="orient-dismiss" aria-label="Dismiss orientation tip">✕</button></div>
     <div class="eyebrow" id="menuEyebrow">MISSION 01 · COASTAL FREIGHT YARD</div>
     <h1 id="menuTitle">OPERATION<br/>IRON RAIL</h1>
     <p class="tag">Dusk infiltration. Twenty militia, indoor room guards, three watchtower snipers, and wall alarm boxes guard the yard. Sabotage alarms, counter-snipe towers, hack "END", and extract.</p>
     <div id="bestBadge"></div>
-    <ol><li>Disable security cameras at the Security Office (or shoot them)</li><li>Take the ignition codes from the Dispatch Center desk</li><li>Hack the East Bay computer &amp; enter "END" for John</li><li>Survive 3:00 as assault waves converge, then steal the truck</li></ol>
-    <p class="opt">Optional: neutralize all 3 watchtower snipers (drop SVD Dragunov 1-shot sniper).</p>
+    <ol class="brief"></ol>
+    <p class="opt">Challenges: finish without an alarm or a firefight (silent run), or without killing anyone.</p>
+    <div class="seg" id="missionSeg"><span class="lbl">MISSION</span><button data-v="1">1 · Iron Rail</button><button data-v="2">2 · Black Tide</button></div>
+    <div class="seg" id="condSeg"><span class="lbl">CONDITIONS</span><button data-v="dusk">Dusk</button><button data-v="rain">Rain</button><button data-v="night">Night</button></div>
+    <div class="seg" id="loadSeg"><span class="lbl">LOADOUT</span><button data-v="ghost" title="Suppressed pistol, plenty of rounds, six lures">Ghost</button><button data-v="marksman" title="Suppressed sniper with ten rounds, pistol">Marksman</button><button data-v="assault" title="Loud rifle, two grenades, pistol">Assault</button></div>
     <div class="seg" id="diffSeg"><span class="lbl">DIFFICULTY</span><button data-v="easy">Easy</button><button data-v="normal">Normal</button><button data-v="hard">Hard</button></div>
     <div class="seg" id="voiceSeg"><span class="lbl">VOICES</span><button data-v="on">On</button><button data-v="off">Off</button></div>
     <div class="seg" id="musicSeg"><span class="lbl">MUSIC</span><button data-v="on">On</button><button data-v="off">Off</button></div>
@@ -400,6 +411,7 @@ body.touch:has(#radarWrap.off) #hudr{right:calc(8px + var(--sar))}
     <div class="ctrl-row"><span class="lbl">SENS</span><input type="range" id="sensRange" min="0.4" max="2.2" step="0.05" value="1"/><span class="val" id="sensVal">1.0×</span></div>
     <div class="ctrl-row"><span class="lbl">FOV</span><input type="range" id="fovRange" min="60" max="95" step="1" value="75"/><span class="val" id="fovVal">75°</span></div>
     <div class="ctrl-row"><span class="lbl">SHAKE</span><input type="range" id="shakeRange" min="0" max="1" step="0.05" value="0.85"/><span class="val" id="shakeVal">85%</span></div>
+    <ol class="board" id="board"></ol>
     <div class="actions"><button class="btn" id="startBtn">DEPLOY</button><button class="btn ghost" id="restartBtn">RESTART</button><button class="btn ghost desk" id="ctrlBtn">CONTROLS</button></div>
     <p class="touchonly" style="margin-top:14px;font-size:12px;color:var(--dim);line-height:1.55">Left thumb moves (push past ring to sprint; push forward at a ladder to climb). Drag screen or FIRE to aim. Tap STANCE to crouch, hold for prone. Tap ammo to reload, slots 1–7 to switch weapon, THERM for thermal optic, or radar for live satellite map &amp; uplink save.</p>
   </div>
@@ -419,7 +431,7 @@ body.touch:has(#radarWrap.off) #hudr{right:calc(8px + var(--sar))}
       <span><i class="key">N</i></span><span>FLIR Thermal Vision goggles</span>
       <span><i class="key">G</i><i class="key">T</i></span><span>Hold G frag grenade · T toss distraction lure</span>
       <span><i class="key">H</i></span><span>Use field medkit (+50 HP)</span>
-      <span><i class="key">F</i></span><span>Backstab, doors, ziplines, sabotage/stop alarms, hide body</span>
+      <span><i class="key">F</i></span><span>Backstab, doors, ziplines, alarm and fuse boxes, hide body</span>
       <span><i class="key">B</i><i class="key">Wheel</i></span><span>Binoculars (tag enemies, 4×/8× zoom)</span>
       <span><i class="key">M</i><i class="key">U</i></span><span>Live Sat-Com Map + Tactical Uplink Save [U]</span>
       <span><i class="key">Esc</i></span><span>Pause</span>

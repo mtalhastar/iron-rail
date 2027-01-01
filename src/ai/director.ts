@@ -12,6 +12,8 @@ import { stepGrenade } from '../weapons/grenade';
 import type { Hittable } from '../weapons/targets';
 import type { Player } from '../player/player';
 import type { Ctx } from './perception';
+import { dark, env } from '../world/lighting';
+import type { FuseBox } from '../world/power';
 import type { AlarmPanel } from '../world/tacticalProps';
 
 const LOS_RAY = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
@@ -39,6 +41,54 @@ export class AIDirector {
   onTag?: (label: string) => void;
   onCameraDestroy?: (c: SecurityCamera) => void;
   onShoot?: (from: THREE.Vector3) => void;
+  onSettled?: (g: Guard, at: THREE.Vector3) => void;
+
+  fuseBoxes: FuseBox[] = []; private fixT = [0, 0]; onRepair?: (b: FuseBox) => void;
+  /** 0 calm, 1 someone is curious, 2 searching or fighting, 3 alarm. `edge` = seconds the yard stays nervous after trouble; patrols change while it lasts. */
+  level = 0; edge = 0; private edgeOn = false; onLevel?: (l: number, edge: boolean) => void; onMissedCheck?: () => void; combats = 0;
+  private radioT = 60; private missT = 0; private chatT = 14; private later: { t: number; f: () => void }[] = [];
+  private after(t: number, f: () => void) { this.later.push({ t, f }); }
+  /** Someone heard or glimpsed something: a nearby mate goes along, a few metres off. */
+  private pairUp(g: Guard) {
+    let mate: Guard | null = null, bd = 28 * 28; for (const o of this.guards) { if (o === g || o.dead || o.posted || o.state !== 'patrol' || o.fixTarget) continue; const d = o.pos.distanceToSquared(g.pos); if (d < bd) { bd = d; mate = o; } }
+    if (!mate) return; const m = mate, at = g.lastHeard;
+    this.after(1.9, () => { if (g.dead || g.state !== 'suspicious') return; barks.say('pair', g.id, g.pos, true); this.after(1.2, () => { if (m.dead || m.state !== 'patrol' || g.dead) return; m.onSuspicious = undefined; m.enterSuspicious(new THREE.Vector3(at.x + (Math.random() < 0.5 ? 3 : -3), 0, at.z + 2)); m.onSuspicious = x => this.pairUp(x); }); });
+  }
+  private tickRadio(dt: number) {
+    for (let i = this.later.length - 1; i >= 0; i--) if ((this.later[i].t -= dt) <= 0) this.later.splice(i, 1)[0].f();
+    const p = this.player.pos, calm = this.level === 0;
+    const near = (max: number, f: (g: Guard) => boolean) => { let b: Guard | null = null, bd = max * max; for (const g of this.guards) if (!g.dead && f(g)) { const d = g.pos.distanceToSquared(p); if (d < bd) { bd = d; b = g; } } return b; };
+    if (calm && (this.chatT -= dt) <= 0) { this.chatT = 20 + Math.random() * 24; const g = near(26, x => x.state === 'patrol' && !x.posted && x.route.length < 2 && !x.fixTarget); if (g && barks.say('chat', g.id, g.pos)) g.talkT = 3.4; }
+    if (this.alarm) return;
+    if ((this.radioT -= dt) <= 0) {
+      this.radioT = DIFF.radio * (0.85 + Math.random() * 0.3); const g = near(60, x => x.state === 'patrol'); if (g) barks.say('checkin', g.id, g.pos);
+      const gone = this.guards.find(x => x.dead && !x.missed && !x.found && performance.now() - x.diedAt > 15000);
+      if (gone) this.after(4.5, () => {
+        gone.missed = true; if (this.alarm) return; let s: Guard | null = null, bd = 1e9; for (const o of this.guards) if (!o.dead && !o.posted && o.state === 'patrol') { const d = o.pos.distanceToSquared(gone.home); if (d < bd) { bd = d; s = o; } }
+        this.edge = Math.max(this.edge, 75); const c = near(60, x => !x.posted); if (c) barks.say('missed', c.id, c.pos, true);
+        if (s) { (s as Guard).receiveIntel(gone.home); this.pairSearch(s as Guard, gone.home); } this.onMissedCheck?.();
+      });
+    }
+  }
+  private pairSearch(g: Guard, at: THREE.Vector3) { let m: Guard | null = null, bd = 40 * 40; for (const o of this.guards) if (o !== g && !o.dead && !o.posted && o.state === 'patrol') { const d = o.pos.distanceToSquared(g.pos); if (d < bd) { bd = d; m = o; } } (m as Guard | null)?.receiveIntel(at); }
+  private tickLevel(dt: number) {
+    let l = this.alarm ? 3 : 0, fight = 0; if (!l) for (const g of this.guards) { if (g.dead) continue; if (g.state === 'combat' || g.state === 'search') { l = 2; break; } if (g.state === 'suspicious') l = 1; }
+    for (const g of this.guards) if (g.combats) fight++; this.combats = Math.max(this.combats, fight);
+    if (l >= 2) this.edge = Math.max(this.edge, 60); else this.edge = Math.max(0, this.edge - dt);
+    const on = this.edge > 0; if (on !== this.edgeOn) { this.edgeOn = on; const poi = this.alarmPanels.map(p => p.standPos).concat(this.fuseBoxes.map(b => b.standPos)); for (const g of this.guards) if (!g.fixTarget) g.setOnEdge(on, on ? poi.filter(q => q.distanceTo(g.pos) < 34).slice(0, 2) : []); }
+    if (l !== this.level || on !== this.lastEdge) { this.level = l; this.lastEdge = on; this.onLevel?.(l, on); }
+  }
+  private lastEdge = false;
+  /** Dead zone: cameras there are blind, and after a moment someone walks over to the box. */
+  private tickPower(dt: number) {
+    for (const c of this.cameras) c.setOffline(dark(c.x));
+    for (const b of this.fuseBoxes) {
+      if (!b.out) { this.fixT[b.zone] = 7; continue; } if (this.guards.some(g => !g.dead && g.fixTarget === b) || (this.fixT[b.zone] -= dt) > 0) continue; this.fixT[b.zone] = 16;
+      let s: Guard | null = null, bd = 1e9; for (const g of this.guards) if (!g.dead && !g.posted && g.state === 'patrol') { const d = g.pos.distanceToSquared(b.standPos); if (d < bd) { bd = d; s = g; } }
+      if (s) { (s as Guard).fixTarget = b; (s as Guard).resetPath(); barks.say('power', (s as Guard).id, (s as Guard).pos, true); this.onRepair?.(b); }
+    }
+  }
+  private resetMood() { this.level = 0; this.edge = 0; this.edgeOn = this.lastEdge = false; this.combats = 0; this.radioT = 60; this.chatT = 14; this.later.length = 0; this.onLevel?.(0, false); }
 
   private reinforced = false;
   private barracksWaveCd = 24;
@@ -88,8 +138,8 @@ export class AIDirector {
   addGuard(o: GuardOpts) {
     const g = new Guard(this.scene, this.world, this.nav, this.registry, o);
     g.coverFn = gg => this.pickCover(gg);
-    g.onDeath = () => this.onGuardDeath?.(g);
-    g.onShoot = from => this.onShoot?.(from);
+    g.onDeath = () => this.onGuardDeath?.(g); g.onSuspicious = x => this.pairUp(x);
+    g.onShoot = from => this.onShoot?.(from); g.onSettled = at => this.onSettled?.(g, at);
     if (this.thermalOn) g.setThermal(true);
     this.guards.push(g);
     return g;
@@ -196,13 +246,13 @@ export class AIDirector {
       alarmTimer: this.alarmTimer,
       reinforced: this.reinforced,
       squadsSent: this.squadsSent, reinforcementsCut: this.reinforcementsCut, alarmDisabled: this.alarmDisabled,
-      takedowns: this.takedowns,
+      takedowns: this.takedowns, combats: this.combats, power: this.fuseBoxes.map(b => b.out),
       camerasDisabled: this.cameras.map(c => ({ disabled: c.disabled, destroyed: c.destroyed, tagged: c.tagged })),
       panelsSabotaged: this.alarmPanels.map(p => p.sabotaged),
       guards: this.guards.map(g => ({
         o: g.o,
         x: g.pos.x, y: g.pos.y, z: g.pos.z,
-        yaw: g.yaw, hp: g.hp, dead: g.dead, bodyHidden: g.bodyHidden,
+        yaw: g.yaw, hp: g.hp, dead: g.dead, missed: g.missed, home: g.home.toArray(), bodyHidden: g.bodyHidden,
         tagged: g.tagged, state: g.state,
       })),
     };
@@ -217,7 +267,7 @@ export class AIDirector {
 
     this.alarm = s.alarm; this.alarmsRaised = s.alarmsRaised; this.alarmTimer = s.alarmTimer;
     this.reinforced = s.reinforced; this.takedowns = s.takedowns;
-    this.squadsSent = s.squadsSent; this.reinforcementsCut = s.reinforcementsCut; this.alarmDisabled = s.alarmDisabled; this.rearmCd = 0;
+    this.squadsSent = s.squadsSent; this.reinforcementsCut = s.reinforcementsCut; this.alarmDisabled = s.alarmDisabled; this.rearmCd = 0; const fought = s.combats; this.resetMood(); this.combats = fought; s.power.forEach((o, i) => this.fuseBoxes[i]?.reset(o));
     s.camerasDisabled.forEach((cs, i) => {
       const cam = this.cameras[i];
       if (!cam) return;
@@ -234,10 +284,9 @@ export class AIDirector {
     });
     for (const gs of s.guards) {
       const g = this.addGuard({ ...gs.o, x: gs.x, y: gs.y, z: gs.z, yaw: gs.yaw });
-      g.tagged = gs.tagged;
+      g.tagged = gs.tagged; g.missed = gs.missed; g.home.fromArray(gs.home);
       if (gs.dead) {
-        g.silentDie();
-        if (gs.bodyHidden) g.hideBody();
+        const cb = g.onDeath; g.onDeath = undefined; g.silentDie(); g.onDeath = cb; if (gs.bodyHidden) g.hideBody();
       } else {
         g.hp = gs.hp;
       }
@@ -254,7 +303,7 @@ export class AIDirector {
     this.alarm = false; this.alarmTimer = 0; this.alarmsRaised = 0;
     this.reinforced = false; this.squadsSent = 0; this.reinforcementsCut = false; this.alarmDisabled = false; this.rearmCd = 0; this.takedowns = 0; this.waveGuards.clear();
     this.barracksWaveCd = 24; this.runnerDispatchCd = 0; this.campTime = 0; this.enemyNadeCd = 0;
-    this.shareT.clear(); this.lastNoise = performance.now();
+    this.resetMood(); this.shareT.clear(); this.lastNoise = performance.now();
     for (const gd of guardDefs) this.addGuard({ ...gd, role: gd.role ?? 'guard' });
   }
 
@@ -297,6 +346,7 @@ export class AIDirector {
   }
 
   /** Equippable M9 Combat Knife (`LMB` strike): instant silent lethal kill from behind/unalerted, or 55 slash dmg head-on! */
+  onStab?: (at: THREE.Vector3) => void;
   meleeStrike(origin: THREE.Vector3, dir: THREE.Vector3): 'silent' | 'hit' | 'miss' {
     let best: Guard | null = null, bestD2 = 2.4 * 2.4;
     for (let i = 0; i < this.guards.length; i++) {
@@ -312,6 +362,7 @@ export class AIDirector {
     const dx = best.pos.x - origin.x, dz = best.pos.z - origin.z, d = Math.hypot(dx, dz) || 1;
     const gfx = -Math.sin(best.yaw), gfz = -Math.cos(best.yaw);
     const behindOrUnaware = (gfx * (dx / d) + gfz * (dz / d)) > -0.12 || best.state === 'patrol' || best.state === 'suspicious';
+    this.onStab?.(new THREE.Vector3(best.pos.x - dx / d * 0.12, best.pos.y + (behindOrUnaware ? 1.5 : 1.25), best.pos.z - dz / d * 0.12));
     if (behindOrUnaware) {
       best.silentDie();
       this.takedowns++;
@@ -446,6 +497,8 @@ export class AIDirector {
     this.enemyGrenades.push({ p: from, v: new THREE.Vector3(vx, Math.min(11, vy), vz), t: 2.35, mesh });
   }
 
+  /** Below 1 when looking through a scope, so distant guards stay detailed. */
+  zoom = 1;
   update(dt: number, camPos?: THREE.Vector3, frustum?: THREE.Frustum) {
     const now = performance.now(), pPos = this.player.pos;
     this.runnerDispatchCd = Math.max(0, this.runnerDispatchCd - dt);
@@ -467,7 +520,7 @@ export class AIDirector {
           : this.player.stance === 'crouch'
             ? (surf === 'gravel' || surf === 'metal' ? SOUND.crouch : 0)
             : 0;
-    const stepR = baseStep * surfMul;
+    const stepR = baseStep * surfMul * env.hearing;
 
     this.wanting.length = 0;
     let anySeeing = false, anyCombat = false;
@@ -486,17 +539,17 @@ export class AIDirector {
     // Dispatch an IGI 2 physical alarm runner when combat erupts!
     if (anyCombat && !this.alarm) this.tryDispatchAlarmRunner(pPos);
 
-    this.pathBudget = 2;
+    this.pathBudget = 2; this.tickRadio(dt); this.tickLevel(dt); this.tickPower(dt);
 
     for (let i = 0; i < this.guards.length; i++) {
       const g = this.guards[i];
-      if (g.dead) { g.animate(dt, camPos, frustum); continue; }
+      if (g.dead) { g.animate(dt, camPos, frustum, this.zoom); continue; }
       const dist = g.pos.distanceTo(pPos);
       {
         if (g.state !== 'combat') {
           for (let j = 0; j < this.noiseBuf.length; j++) {
             const e = this.noiseBuf[j];
-            if (g.pos.distanceTo(e.pos) < e.radius) {
+            if (g.pos.distanceTo(e.pos) < e.radius * (e.radius > 40 ? 1 : env.hearing)) {
               g.hear(e.pos, e.radius >= 12 && e.radius <= 14);
               // Loud unsuppressed gunfire (>50m noise) also prompts nearby patrols to trigger alarm panels!
               if (e.radius >= 75 && !this.alarm && g.pos.distanceTo(e.pos) < 38) {
@@ -509,7 +562,7 @@ export class AIDirector {
         }
         g.update(dt, this.ctx, this.guards, this.onAlarmFn, this.shareFn, this.coverFn, this.tokenFreeFn, this.canPathFn, this.onBodyFn);
       }
-      g.animate(dt, camPos, frustum);
+      g.animate(dt, camPos, frustum, this.zoom);
     }
 
     for (let i = 0; i < this.cameras.length; i++) this.cameras[i].update(dt, this.ctx, this.onAlarmFn);
@@ -567,10 +620,11 @@ export class AIDirector {
   private share(g: Guard) {
     const t = this.shareT.get(g) ?? 0, now = performance.now();
     if (now - t < 500) return;
-    this.shareT.set(g, now);
+    this.shareT.set(g, now); let told = false;
     for (const o of this.guards) {
-      if (o !== g && !o.dead && o.state !== 'combat' && o.pos.distanceToSquared(g.pos) < 32 * 32) o.receiveIntel(this.player.pos);
+      if (o !== g && !o.dead && o.state !== 'combat' && o.pos.distanceToSquared(g.pos) < 32 * 32) { o.receiveIntel(this.player.pos); told = true; }
     }
+    if (told) this.after(2.6, () => { if (!g.dead) barks.say('report', g.id, g.pos, true); });
   }
 
   threat(): { level: number; x: number; z: number } | null {

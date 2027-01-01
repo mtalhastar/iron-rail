@@ -4,6 +4,7 @@
  * impulse clusters (crushed railway ballast gravel, concrete/asphalt grit slap, hollow steel plate ring, timber plank creak,
  * coastal grass brush), plus dedicated crouch-stealth, prone-crawl, and landing gear-rattle foley.
  */
+import type { Samples } from './samples';
 export type Surface = 'gravel' | 'hard' | 'grass' | 'wood' | 'metal';
 export type StepMode = 'walk' | 'run' | 'crouch' | 'prone' | 'land';
 const SURFACES: Surface[] = ['gravel', 'hard', 'grass', 'wood', 'metal'];
@@ -184,7 +185,7 @@ function finalize(out: Float32Array, rate: number, targetPeak: number) {
 export class Footsteps {
   private bank = new Map<string, AudioBuffer[]>();
   private foot = 0;
-  constructor(private ctx: AudioContext, private dest: AudioNode) {
+  constructor(private ctx: AudioContext, private dest: AudioNode, private rec?: Samples) {
     for (const s of SURFACES) for (const m of MODES) {
       const list: AudioBuffer[] = [];
       const count = m === 'land' || m === 'prone' ? 4 : VARIANTS;
@@ -202,6 +203,13 @@ export class Footsteps {
     if (vol < 0.01) return;
     const m: StepMode = typeof mode === 'boolean' ? (mode ? 'run' : 'walk') : mode;
     const c = this.ctx, list = this.bank.get(`${surface}|${m}`)!;
+    // Recorded boots on gravel, grass and stone; wood and steel keep their modelled ring over a recorded stone step
+    if (this.rec?.has('sfx') && m !== 'prone') {
+      const left = (this.foot & 1) === 0, name = surface === 'gravel' || surface === 'grass' ? surface : 'hard', ring = surface === 'wood' || surface === 'metal', g = c.createGain(), f = c.createBiquadFilter(), p = c.createStereoPanner();
+      f.type = 'lowpass'; f.frequency.value = m === 'crouch' ? 2600 : 9000; p.pan.value = pan ?? (left ? -0.14 : 0.14); g.gain.value = vol * (m === 'crouch' ? 0.45 : m === 'run' || m === 'land' ? 1.05 : 0.8) * (ring ? 0.5 : 1);
+      this.rec.play('sfx', this.rec.pick('sfx', name), f, (m === 'run' ? 1.07 : m === 'land' ? 0.82 : m === 'crouch' ? 0.92 : 0.98) * (0.95 + Math.random() * 0.1)); f.connect(g).connect(p).connect(this.dest);
+      if (!ring) { this.foot++; return; } vol *= 0.55;
+    }
     const src = c.createBufferSource(), g = c.createGain(), p = c.createStereoPanner();
     src.buffer = list[Math.floor(Math.random() * list.length)];
     const left = (this.foot++ & 1) === 0;

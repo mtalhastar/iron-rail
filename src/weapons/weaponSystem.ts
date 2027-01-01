@@ -6,11 +6,12 @@ import { audio } from '../core/audio';
 import { feel } from '../core/feel';
 import { emitNoise } from '../core/noise';
 import { WEAPONS, type WeaponDef, type WeaponId } from './defs';
-import { Fx } from './fx';
+import { Fx, type Surf } from './fx';
 import type { Hittable } from './targets';
 import { stepGrenade, THROW_SPEED } from './grenade';
 import {
   attachGlbWeaponToRig,
+  attachSculpt,
   buildAssaultRifleRig,
   buildDeagleRig,
   buildKnife,
@@ -40,7 +41,12 @@ let _penHandle = -1;
 const PEN_PRED = (c: RAPIER.Collider) => c.handle !== _penHandle && !c.isSensor();
 
 /** Set of Rapier collider handles representing thin penetrable cover (wooden doors, crates, window panes). */
+export type Loadout = 'ghost' | 'marksman' | 'assault';
+/** Sniper sight is zeroed here (m); beyond it the round is simulated at this speed (m/s). */
+const ZERO = 120, SUBSONIC = 240;
 export const penetrableColliders = new Set<number>();
+/** What a collider is made of, for impacts. Anything unlisted is concrete or brick. */
+export const colliderSurf = new Map<number, Surf>();
 
 export class WeaponSystem {
   private order: WeaponDef[] = [
@@ -110,6 +116,8 @@ export class WeaponSystem {
   onRecon?: (origin: THREE.Vector3, dir: THREE.Vector3, dt: number) => { text: string; lock: number };
   /** Callback to test/execute close-quarters silent backstab against an enemy guard. */
   onMeleeStrike?: (origin: THREE.Vector3, dir: THREE.Vector3) => 'silent' | 'hit' | 'miss';
+  /** Neck or chest of whoever the blade just met. */
+  slashBlood(at: THREE.Vector3) { this.bDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion); const side = this.rRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion); this.rDir.copy(this.bDir).multiplyScalar(0.4).addScaledVector(side, -0.8).normalize(); this.bleed(at, this.rDir.clone(), 1.3); audio.flesh(at); }
 
   setFov(v: number) { this.baseFov = Math.max(60, Math.min(100, Math.round(v))); localStorage.ironRailFov = String(this.baseFov); }
 
@@ -146,7 +154,7 @@ export class WeaponSystem {
     };
     for (const [id, r] of Object.entries(this.rigs)) {
       const glb = assets.weapons[id as WeaponId];
-      if (glb) attachGlbWeaponToRig(r, id, glb, scene.environment);
+      if (id === 'rifle' || id === 'sniper') attachSculpt(r, id, scene.environment); else if (glb) attachGlbWeaponToRig(r, id, glb, scene.environment);
       r.holder.position.copy(this.hipV);
       this.view.add(r.holder);
     }
@@ -229,8 +237,7 @@ export class WeaponSystem {
           <line x1="0" y1="-195" x2="0" y2="-45" stroke="rgba(15,20,18,0.45)" stroke-width="1"/>
           ${[-30, -20, -10, 10, 20, 30].map(x => `<line x1="${x}" y1="-4" x2="${x}" y2="4" stroke="#ff4f3b" stroke-width="1.2" opacity="0.88"/>`).join('')}
           <polyline points="-7,7 0,0 7,7" fill="none" stroke="#ff422e" stroke-width="2" stroke-linecap="round"/>
-          <polyline points="-5,19 0,13 5,19" fill="none" stroke="#ff422e" stroke-width="1.5" opacity="0.85"/>
-          <polyline points="-4,31 0,26 4,31" fill="none" stroke="#ff422e" stroke-width="1.3" opacity="0.72"/>
+          <g id="rangeMarks"></g>
           <circle cx="0" cy="0" r="1.4" fill="#ff6a55"/>
           <path d="M -115 80 Q -75 76 -48 48" fill="none" stroke="#ff422e" stroke-width="1.2" opacity="0.62"/>
           <line x1="-115" y1="84" x2="-48" y2="84" stroke="#ff422e" stroke-width="1.1" opacity="0.55"/>
@@ -286,7 +293,7 @@ export class WeaponSystem {
       owned: [...this.owned],
       cur: this.cur,
       ammo: Object.fromEntries(Object.entries(this.ammo).map(([k, v]) => [k, { ...v }])),
-      grenades: this.grenades,
+      grenades: this.grenades, lures: this.lures,
       shots: this.shots,
       hits: this.hits,
       headshots: this.headshots,
@@ -296,10 +303,46 @@ export class WeaponSystem {
   loadState(s: ReturnType<WeaponSystem['saveState']>) {
     this.owned = new Set(s.owned);
     for (const [k, v] of Object.entries(s.ammo)) if (this.ammo[k]) this.ammo[k] = { ...v };
-    this.grenades = s.grenades; this.shots = s.shots; this.hits = s.hits; this.headshots = s.headshots;
+    this.grenades = s.grenades; this.lures = s.lures; this.rounds.length = 0; this.shots = s.shots; this.hits = s.hits; this.headshots = s.headshots;
     this.semiOverride = new Set(s.semi);
     this.reloading = 0; this.shellReload = false; this.ads = 0; this.binoculars = false;
     this.equip(s.cur, true);
+  }
+
+  loadout: Loadout = (['ghost', 'marksman', 'assault'] as Loadout[]).find(l => l === localStorage.ironRailLoadout) ?? 'ghost';
+  setLoadout(l: Loadout) { this.loadout = l; localStorage.ironRailLoadout = l; }
+  private kit() {
+    const give = (id: WeaponId, mag: number, reserve: number) => { this.owned.add(id); this.ammo[id] = { mag, reserve, chambered: mag > 0 }; };
+    if (this.loadout === 'ghost') { give('pistol', 12, 36); this.lures = 6; }
+    else if (this.loadout === 'marksman') { give('pistol', 12, 12); give('sniper', 5, 5); this.lures = 3; }
+    else { give('pistol', 12, 12); give('rifle', 30, 60); this.grenades = 2; this.lures = 2; }
+  }
+  /** Pebbles and casings to throw as a distraction. */
+  lures = 6;
+  private rounds: { p: THREE.Vector3; v: THREE.Vector3; t: number }[] = [];
+  /** Past 120 m a sniper round is a real projectile: heavy, subsonic, dropping. Matches the marks in the scope. */
+  private flyRounds(dt: number) {
+    for (let i = this.rounds.length - 1; i >= 0; i--) {
+      const b = this.rounds[i]; let left = dt; b.t += dt; let end = b.t > 1.6;
+      while (left > 0 && !end) {
+        const h = Math.min(left, 1 / 90); left -= h; const len = b.v.length() * h; this.rDir.copy(b.v).normalize(); Object.assign(this.rayObj.origin, { x: b.p.x, y: b.p.y, z: b.p.z }); Object.assign(this.rayObj.dir, { x: this.rDir.x, y: this.rDir.y, z: this.rDir.z });
+        const hit = this.world.castRayAndGetNormal(this.rayObj, len, true, undefined, undefined, this.player.col);
+        if (hit) { this.hitPt.copy(b.p).addScaledVector(this.rDir, hit.timeOfImpact); this.hitN.set(hit.normal.x, hit.normal.y, hit.normal.z); this.land(hit.collider.handle); end = true; break; }
+        b.p.addScaledVector(b.v, h); b.v.y -= 9.8 * h;
+      }
+      if (end) this.rounds.splice(i, 1);
+    }
+  }
+  private land(handle: number) {
+    const d = this.dummies.get(handle), at = this.hitPt; if (!d) { this.fx.impact(at, this.hitN, this.surfOf(handle, at, this.hitN)); emitNoise(at, 6.5); return; }
+    const head = d.isHead ? d.isHead(at.y) : at.y >= d.mesh.position.y + 1.42, was = d.hp > 0; if (d.hitAt) { d.hitAt(at, this.rDir, 2); this.bleed(at, this.rDir, 1.5, true); } else this.fx.sparks(at, this.hitN, 5);
+    d.takeHit(150, head, this.player.pos, true); this.hits++; const kill = was && d.hp <= 0; this.hitKind = kill ? 'kill' : head ? 'head' : 'body'; this.hitMarkerT = kill ? 0.25 : 0.16; audio.hit(); if (kill) { audio.kill(); if (head) this.headshots++; this.onKill?.(d, head); }
+  }
+  private marksFov = 0;
+  /** Range marks under the crosshair: where a round lands at 160, 200 and 250 m for the current zoom. */
+  private drawMarks() {
+    const f = Math.round(this.camera.fov * 10) / 10; if (f === this.marksFov) return; this.marksFov = f; const g = this.scopeEl.querySelector('#rangeMarks'); if (!g) return;
+    g.innerHTML = [160, 200, 250].map((d, i) => { const y = (4.9 * (d - ZERO) / (SUBSONIC * SUBSONIC)) / Math.tan(f * Math.PI / 360) * 50 / 0.16; return `<line x1="${-13 + i * 3}" y1="${y}" x2="${13 - i * 3}" y2="${y}" stroke="#ff422e" stroke-width="1.4"/><text x="17" y="${y + 3}" fill="#ff7a66" font-size="8" font-family="monospace">${d}</text>`; }).join('');
   }
 
   reset() {
@@ -307,7 +350,7 @@ export class WeaponSystem {
     this.semiOverride.clear();
     for (const w of this.order) this.ammo[w.id] = { mag: 0, reserve: 0, chambered: false };
     this.ammo.pistol = { mag: 12, reserve: 24, chambered: true };
-    this.grenades = 0; this.shots = 0; this.hits = 0; this.headshots = 0;
+    this.grenades = 0; this.shots = 0; this.hits = 0; this.headshots = 0; this.rounds.length = 0; this.kit();
     this.cooldown = 0; this.reloading = 0; this.reloadStage = 0; this.shellReload = false; this.pumpT = 0; this.boltSnapT = 0;
     this.ads = 0; this.kick = 0; this.switchT = 0; this.sniperZoom = 0;
     this.recPitch = 0; this.recYaw = 0; this.slashT = 0; this.quickKnife.visible = false;
@@ -437,6 +480,21 @@ export class WeaponSystem {
     }
   }
 
+  private surf: Surf = 'hard'; private bDir = new THREE.Vector3(); private bPt = new THREE.Vector3(); private bN = new THREE.Vector3();
+  private surfOf(handle: number, at: THREE.Vector3, n: THREE.Vector3): Surf {
+    const k = colliderSurf.get(handle); if (k) return k; if (penetrableColliders.has(handle)) return 'wood';
+    if (n.y > 0.7) { const s = audio.surfaceAt(at.x, at.y, at.z); return s === 'gravel' || s === 'grass' ? 'dirt' : s === 'metal' || s === 'wood' ? s : 'hard'; } return 'hard';
+  }
+  /** Spray from a wound, plus stains on whatever is behind and below. */
+  bleed(at: THREE.Vector3, dir: THREE.Vector3, k = 1, stain = true) {
+    this.fx.blood(at, dir, k); if (!stain) return;
+    for (let i = 0; i < 2; i++) {
+      const b = this.bDir.copy(dir); if (i) b.set(dir.x * 0.55 + (Math.random() - 0.5) * 0.5, -1, dir.z * 0.55 + (Math.random() - 0.5) * 0.5); b.x += (Math.random() - 0.5) * 0.16; b.y += (Math.random() - 0.6) * 0.16; b.normalize();
+      const h = this.world.castRayAndGetNormal(new RAPIER.Ray({ x: at.x, y: at.y, z: at.z }, { x: b.x, y: b.y, z: b.z }), 2.8, true, undefined, undefined, this.player.col, undefined, c => !c.isSensor() && !this.dummies.has(c.handle));
+      if (h) this.fx.splat(this.bPt.copy(at).addScaledVector(b, h.timeOfImpact), this.bN.set(h.normal.x, h.normal.y, h.normal.z), (i ? 0.26 : 0.36 + h.timeOfImpact * 0.12) * (0.8 + k * 0.25));
+    }
+  }
+
   private fire() {
     const w = this.w, a = this.a;
     if (w.melee) { this.fireMelee(); return; }
@@ -481,8 +539,9 @@ export class WeaponSystem {
       this.rDir.addScaledVector(this.rRight, Math.cos(th) * rad).addScaledVector(this.rUp, Math.sin(th) * rad).normalize();
       this.rayObj.origin.x = origin.x; this.rayObj.origin.y = origin.y; this.rayObj.origin.z = origin.z;
       this.rayObj.dir.x = this.rDir.x; this.rayObj.dir.y = this.rDir.y; this.rayObj.dir.z = this.rDir.z;
-      const hit = this.world.castRayAndGetNormal(this.rayObj, w.range, true, undefined, undefined, this.player.col);
+      const hit = this.world.castRayAndGetNormal(this.rayObj, w.scoped ? ZERO : w.range, true, undefined, undefined, this.player.col);
       if (!hit) {
+        if (w.scoped) this.rounds.push({ p: origin.clone().addScaledVector(this.rDir, ZERO), v: this.rDir.clone().multiplyScalar(SUBSONIC).add(new THREE.Vector3(0, -9.8 * ZERO / (2 * SUBSONIC), 0)), t: 0 });
         if (i === 0) { this.hitPt.copy(origin).addScaledVector(this.rDir, Math.min(w.range, 80)); this.fx.tracer(this.muzWorld, this.hitPt, suppressed); }
         continue;
       }
@@ -497,12 +556,10 @@ export class WeaponSystem {
         const acc = this.shotHits.get(d);
         if (acc) { acc.dmg += w.damage; if (head) acc.head = true; }
         else this.shotHits.set(d, { dmg: w.damage, head });
-        this.fx.sparks(this.hitPt, this.hitN, 2);
-        this.fx.puff(this.hitPt, this.hitN, true);
+        if (d.hitAt) { d.hitAt(this.hitPt, this.rDir, w.damage > 60 ? 2.2 : w.pellets ? 0.6 : 1); this.bleed(this.hitPt, this.rDir, w.damage > 50 ? 1.5 : 1, i < 3); }
+        else { this.fx.sparks(this.hitPt, this.hitN, 4); audio.impact('metal'); }
       } else {
-        this.fx.sparks(this.hitPt, this.hitN, 3);
-        this.fx.puff(this.hitPt, this.hitN, false);
-        this.fx.hole(this.hitPt, this.hitN);
+        this.surf = this.surfOf(hHandle, this.hitPt, this.hitN); this.fx.impact(this.hitPt, this.hitN, this.surf);
         surfaceImpact = true;
         if (i === 0) emitNoise(this.hitPt, suppressed ? 6.5 : 15);
 
@@ -532,10 +589,10 @@ export class WeaponSystem {
                 const acc2 = this.shotHits.get(d2);
                 if (acc2) { acc2.dmg += penDmg; if (head2) acc2.head = true; }
                 else this.shotHits.set(d2, { dmg: penDmg, head: head2 });
-                this.fx.puff(this.tmpV, this.hitN, true);
+                if (d2.hitAt) { d2.hitAt(this.tmpV, this.rDir); this.bleed(this.tmpV, this.rDir, 1, true); }
               } else {
                 this.hitN.set(hit2.normal.x, hit2.normal.y, hit2.normal.z);
-                this.fx.hole(this.tmpV, this.hitN);
+                this.fx.impact(this.tmpV, this.hitN, this.surfOf(hit2.collider.handle, this.tmpV, this.hitN));
               }
             }
           }
@@ -543,6 +600,7 @@ export class WeaponSystem {
       }
     }
 
+    this.rDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion); this.fx.smoke(this.muzWorld, this.rDir, suppressed ? 0.8 : w.pellets ? 1.7 : 1.15);
     // Resolve damage: SVD Dragunov is guaranteed 1-SHOT KILL anywhere; Deagle is 2-shot body; headshots are always 1-shot kill!
     for (const [d, info] of this.shotHits) {
       const wasAlive = d.hp > 0;
@@ -561,8 +619,9 @@ export class WeaponSystem {
       this.hitKind = bestHit === 'none' ? 'body' : bestHit;
       this.hitMarkerT = bestHit === 'kill' ? 0.25 : bestHit === 'head' ? 0.2 : 0.14;
       if (bestHit === 'head' || (bestHit === 'kill' && w.id !== 'shotgun')) audio.headshot(); else audio.hit();
+      audio.flesh();
       if (bestHit === 'kill') audio.kill();
-    } else if (surfaceImpact) audio.impact();
+    } else if (surfaceImpact) audio.impact(this.surf);
 
     const k = w.recoil * (this.ads > 0.5 ? 0.62 : 1) * (this.player.stance === 'stand' ? 1 : 0.74);
     const yawK = (Math.random() - 0.5) * k * 0.48;
@@ -608,7 +667,8 @@ export class WeaponSystem {
   private pumpSoundStage = 0;
 
   tossDistraction() {
-    if (this.lureCd > 0 || this.binoculars || this.aimingGrenade) return;
+    if (this.lureCd > 0 || this.binoculars || this.aimingGrenade || this.lures <= 0) return;
+    this.lures--;
     this.lureCd = 2.4;
     const dir = new THREE.Vector3(0, 0.22, -1).applyQuaternion(this.camera.quaternion).normalize();
     const mesh = new THREE.Mesh(LURE_GEO, LURE_MAT); this.scene.add(mesh);
@@ -853,6 +913,12 @@ export class WeaponSystem {
         if (r.bolt) r.bolt.position.copy(r.boltRest);
       }
 
+      // While the magazine is out, the hand is on it
+      if (r.mag?.visible && r.isGlb && p > 0.05 && p < tInEnd + 0.03) {
+        r.mag.getWorldPosition(this.tmpV); r.leftHand.parent!.worldToLocal(this.tmpV); this.tmpV.y -= 0.045; this.tmpV.x -= 0.012;
+        r.leftHand.position.lerp(this.tmpV, Math.min(1, (p - 0.05) / 0.05));
+      }
+
       if (this.reloading <= 0) {
         this.reloading = 0; this.reloadStage = 0;
         const cap = this.maxMag(w, a);
@@ -871,7 +937,7 @@ export class WeaponSystem {
 
   update(dt: number, input: Input) {
     this.cooldown -= dt; this.switchT -= dt; this.lureCd = Math.max(0, this.lureCd - dt);
-    this.kick = Math.max(0, this.kick - dt * 0.09);
+    this.kick = Math.max(0, this.kick - dt * 0.09); if (this.rounds.length) this.flyRounds(dt); if (this.isScopedAiming) this.drawMarks();
 
     // Smooth recoil spring recovery
     if (this.cooldown <= 0.02 && (Math.abs(this.recPitch) > 1e-4 || Math.abs(this.recYaw) > 1e-4)) {
@@ -1091,7 +1157,7 @@ export class WeaponSystem {
       }
       setHTML(this.hudEls.slots, html);
     }
-    setText(this.hudEls.nades, this.lureCd > 0 ? `GRENADES ${this.grenades} · [T] LURE …` : `GRENADES ${this.grenades} · [T] LURE`);
+    setText(this.hudEls.nades, `GRENADES ${this.grenades} · [T] LURE ${this.lures}${this.lureCd > 0 ? ' …' : ''}`);
     this.hitMarkerT -= dt;
     setStyle(this.hudEls.hit, 'opacity', this.hitMarkerT > 0 ? '1' : '0');
     if (this.lastHitKind !== this.hitKind) { this.lastHitKind = this.hitKind; this.hudEls.hit.dataset.kind = this.hitKind; }

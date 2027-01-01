@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { gunNormalMap } from '../world/textures';
+import { sculptAkm, sculptMats, sculptSvd } from './sculpted';
 
 /**
  * High-curvature, non-boxy articulated 3D weapons & tactical gloved hands.
@@ -389,9 +390,7 @@ const GLB_WEAPON_SPECS: Record<string, {
   pistol:  { length: 0.35, gripZFrac: 0.24, barrelYFrac: 0.74, rightPos: [0.012, -0.062, -0.014], leftPos: [-0.014, -0.072, -0.022], aimZ: -0.33, sight: { kind: 'iron', y: 0.055, base: 0.038, rear: 0.036, front: -0.15, frontBase: 0.038 } },
   deagle:  { length: 0.29, gripZFrac: 0.24, barrelYFrac: 0.72, rightPos: [0.012, -0.066, -0.012], leftPos: [-0.014, -0.076, -0.02], aimZ: -0.32, sight: { kind: 'iron', y: 0.046, base: 0.029, rear: 0.022, front: -0.2, frontBase: 0.029 } },
   smg:     { length: 0.64, gripZFrac: 0.38, barrelYFrac: 0.70, rightPos: [0.014, -0.056, -0.005], leftPos: [-0.016, -0.028, -0.24], aimZ: -0.13, sight: { kind: 'reflex', y: 0.09, base: 0.043, rear: -0.1 } },
-  rifle:   { length: 0.88, gripZFrac: 0.39, barrelYFrac: 0.68, rightPos: [0.014, -0.058, -0.005], leftPos: [-0.016, -0.026, -0.34], aimZ: -0.13, sight: { kind: 'reflex', y: 0.115, base: 0.069, rear: -0.09 } },
   shotgun: { length: 0.94, gripZFrac: 0.37, barrelYFrac: 0.72, rightPos: [0.014, -0.056, -0.002], leftPos: [-0.016, -0.024, -0.38], aimZ: -0.25, sight: { kind: 'ring', y: 0.07, base: 0.05, rear: -0.02, front: -0.57, frontBase: 0.05 } },
-  sniper:  { length: 1.14, gripZFrac: 0.28, barrelYFrac: 0.65, rightPos: [0.014, -0.066, -0.002], leftPos: [-0.016, -0.03, -0.42], aimYOffset: 0.09, aimZ: -0.12, flip: true, can: [0.019, 0.24] },
 };
 
 /**
@@ -469,7 +468,21 @@ function buildSights(s: NonNullable<(typeof GLB_WEAPON_SPECS)[string]['sight']>)
  * Upgrade an `ArticulatedWeaponRig` with a loaded full 3D PBR `.glb` weapon mesh while preserving
  * realistic human hands, physical reload magazine/shell extraction, recoil, and muzzle flash anchors.
  */
+/** Gloved arms cut from the soldier model with fingers baked around a grip: r_grip, r_fist, l_fore, l_pistol. Filled by loadAssets. */
+export const armMeshes: Record<string, THREE.Mesh> = {};
+
+/** Swap the simple sculpted hands for the real ones. */
+function fitArms(rig: ArticulatedWeaponRig, id: string, env: THREE.Texture | null) {
+  const R = armMeshes[id === 'knife' ? 'r_fist' : 'r_grip'], L = armMeshes[id === 'pistol' || id === 'deagle' ? 'l_pistol' : 'l_fore']; if (!R || !L) return;
+  for (const [h, src] of [[rig.rightHand, R], [rig.leftHand, L]] as const) {
+    for (const c of [...h.children]) h.remove(c);
+    const m = src.clone(), mat = m.material as THREE.MeshStandardMaterial; mat.envMap = env; mat.envMapIntensity = 0.45; m.castShadow = false; m.receiveShadow = true; m.frustumCulled = false; h.add(m);
+  }
+  if (id === 'knife') rig.leftHand.visible = false;
+}
+
 export function attachGlbWeaponToRig(rig: ArticulatedWeaponRig, id: string, glbScene: THREE.Group, env: THREE.Texture | null = null) {
+  fitArms(rig, id, env);
   const spec = GLB_WEAPON_SPECS[id];
   if (!spec) return;
 
@@ -486,9 +499,8 @@ export function attachGlbWeaponToRig(rig: ArticulatedWeaponRig, id: string, glbS
       if (std && std.isMeshStandardMaterial) {
         // Parkerised gunmetal, not chrome: the dusk sky is very bright in the env map
         std.envMap = env; // envMapIntensity only counts for a material's own env map
-        std.envMapIntensity = 0.42;
-        std.metalness = Math.min(0.62, std.metalness);
-        std.roughness = Math.min(1, Math.max(0.9, std.roughness || 0.9));
+        std.envMapIntensity = 0.6;
+        std.roughnessMap = std.metalnessMap = null; std.metalness = 0.3; std.roughness = 0.6; std.normalScale.setScalar(0.45); std.needsUpdate = true;
       }
     }
   });
@@ -567,6 +579,21 @@ export function attachGlbWeaponToRig(rig: ArticulatedWeaponRig, id: string, glbS
   const sightY = spec.sight?.y ?? spec.aimYOffset ?? (finalBox.max.y * 0.85);
   rig.aimPos.set(0, -sightY, spec.aimZ ?? rig.aimPos.z);
 }
+
+/** AKM and SVD: put the sculpted model (see sculpted.ts) in place of the simple one, with moving bolt and magazine. */
+export function attachSculpt(rig: ArticulatedWeaponRig, id: 'rifle' | 'sniper', env: THREE.Texture | null) {
+  fitArms(rig, id, env);
+  const k = id === 'rifle' ? sculptAkm(true) : sculptSvd(true), spec = SCULPT[id]; for (const m of Object.values(sculptMats())) m.envMap = env;
+  rig.gun.clear(); rig.gun.scale.setScalar(1); rig.gun.add(k.body, k.bolt, k.mag); k.mag.position.copy(k.magPos);
+  rig.mag = k.mag; rig.bolt = k.bolt; rig.magRest.copy(k.magPos); rig.boltRest.set(0, 0, 0); rig.boltTravel = 0.07; rig.boltGrab.copy(k.boltGrab); rig.magGrab.copy(k.magPos).add(new THREE.Vector3(-0.012, -0.075, -0.03));
+  rig.rightRest.fromArray(spec.right); rig.leftRest.fromArray(spec.left); rig.rightHand.position.copy(rig.rightRest); rig.leftHand.position.copy(rig.leftRest);
+  rig.muzzleZ = k.muzzleZ; rig.muzzleY = 0; rig.aimPos.set(0, -spec.sightY, spec.aimZ);
+  if (spec.sight) { rig.gun.add(buildSights(spec.sight)); rig.reflex = true; }
+}
+const SCULPT = {
+  rifle: { right: [0.014, -0.058, -0.005], left: [-0.012, -0.03, -0.3], sightY: 0.07, aimZ: -0.13, sight: { kind: 'reflex', y: 0.07, base: 0.038, rear: -0.065 } },
+  sniper: { right: [0.014, -0.066, -0.002], left: [-0.012, -0.026, -0.36], sightY: 0.09, aimZ: -0.12, sight: undefined },
+} satisfies Record<string, { right: number[]; left: number[]; sightY: number; aimZ: number; sight?: Parameters<typeof buildSights>[0] }>;
 
 /** 0. Slot 1: Equippable M9 Tactical Combat Knife held in reverse/forward tactical combat grip. */
 export function buildKnifeRig(): ArticulatedWeaponRig {
@@ -884,68 +911,15 @@ export function buildSniperRig(): ArticulatedWeaponRig {
   });
 }
 
-const GUARD_RIFLE_MAT = new THREE.MeshStandardMaterial({
-  vertexColors: true,
-  roughness: 0.44,
-  metalness: 0.48,
-  normalMap: MICRO_NORM,
-  normalScale: new THREE.Vector2(0.24, 0.24),
-});
-
 let rifleTemplate: THREE.Group | null = null;
 let sniperGuardTemplate: THREE.Group | null = null;
-/** Assault/sniper rifle carried by guards & dropped on the ground (1 single vertex-colored draw call & lightweight 3rd-person mesh). */
+/** Rifle or Dragunov carried by guards and dropped on the ground: the light build of the player's own gun. */
 export function buildGuardRifle(withScope = false) {
-  if (withScope && sniperGuardTemplate) return sniperGuardTemplate.clone();
-  if (!withScope && rifleTemplate) return rifleTemplate.clone();
-  const geos: THREE.BufferGeometry[] = [];
-  const col = new THREE.Color();
-  const push = (geo: THREE.BufferGeometry, hex: number, x = 0, y = 0, z = 0) => {
-    const g = geo.index ? geo.toNonIndexed() : geo;
-    if (g !== geo) geo.dispose();
-    if (x || y || z) g.translate(x, y, z);
-    for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
-    col.setHex(hex);
-    const n = g.attributes.position.count, arr = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) { arr[i * 3] = col.r; arr[i * 3 + 1] = col.g; arr[i * 3 + 2] = col.b; }
-    g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-    geos.push(g);
-  };
-  const box = (w: number, h: number, l: number, u0: number, v: number, hex: number, rx = 0) => {
-    const b = new THREE.BoxGeometry(w, h, l);
-    if (rx) b.rotateX(rx);
-    push(b, hex, 0, v, -(u0 + l * 0.5));
-  };
-  const cyl = (r: number, u0: number, u1: number, v: number, hex: number, seg = 8) => {
-    const c = new THREE.CylinderGeometry(r, r, u1 - u0, seg);
-    c.rotateX(-Math.PI / 2);
-    push(c, hex, 0, v, -(u0 + u1) * 0.5);
-  };
-
-  // Receiver, dust cover, wood handguard, gas tube, barrel, muzzle brake, curved mag, pistol grip & wood stock
-  box(0.044, 0.068, 0.42, -0.11, 0.004, 0x22262b);
-  box(0.050, 0.068, 0.27, 0.29, 0.004, 0x714426);
-  cyl(0.008, 0.30, 0.62, 0.048, 0x2b3036, 6);
-  cyl(0.011, 0.55, withScope ? 1.05 : 0.86, 0.012, 0x22262b, 8);
-  cyl(0.015, withScope ? 1.04 : 0.85, withScope ? 1.13 : 0.95, 0.012, 0x2b3036, 8);
-  box(0.008, 0.065, 0.025, 0.77, 0.036, 0x2b3036);
-  box(0.032, 0.21, 0.072, 0.11, -0.125, 0x2a2f35, 0.26);
-  box(0.032, 0.115, 0.048, -0.055, -0.082, 0x4c2e1b, -0.24);
-  box(0.042, 0.118, 0.27, -0.378, -0.022, 0x714426, 0.12);
-  if (withScope) cyl(0.022, 0.02, 0.34, 0.085, 0x16191d, 8);
-
-  const merged = mergeGeometries(geos, false)!;
-  for (const g of geos) g.dispose();
-  merged.computeBoundingSphere();
-  const mesh = new THREE.Mesh(merged, GUARD_RIFLE_MAT);
-  mesh.castShadow = true;
-  const g = new THREE.Group();
-  g.add(mesh);
-  g.userData.muzzleU = withScope ? 1.13 : 0.95;
-  g.userData.sightY = 0.066;
-  if (withScope) { sniperGuardTemplate = g; return sniperGuardTemplate.clone(); }
-  rifleTemplate = g;
-  return rifleTemplate.clone();
+  const had = withScope ? sniperGuardTemplate : rifleTemplate; if (had) return had.clone();
+  const k = withScope ? sculptSvd(false) : sculptAkm(false), h = new THREE.Group(); k.mag.position.copy(k.magPos);
+  // One mesh per material: bolt and magazine never move on these
+  const by = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  for (const part of [k.body, k.bolt, k.mag]) for (const o of part.children) { const m = o as THREE.Mesh; if (part === k.mag) m.geometry.translate(k.magPos.x, k.magPos.y, k.magPos.z); const mt = m.material as THREE.Material; by.has(mt) ? by.get(mt)!.push(m.geometry) : by.set(mt, [m.geometry]); }
+  for (const [mt, l] of by) { const m = new THREE.Mesh(mergeGeometries(l, false)!, mt); m.castShadow = true; h.add(m); }
+  h.userData.muzzleZ = k.muzzleZ; if (withScope) sniperGuardTemplate = h; else rifleTemplate = h; return h.clone();
 }
-
-export const GUN_MATS = MAT;
