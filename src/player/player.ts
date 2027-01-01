@@ -273,6 +273,7 @@ export class Player {
   }
 
   private probe = new THREE.Vector3(); private desired = { x: 0, y: 0, z: 0 };
+  private bobT = 0; private bobK = 0; private bobRate = 8; private eyeY = 0;
   private placeCamera(dt: number, input: Input, sin: number, cos: number) {
     this.eye += (STANCE[this.stance].eye - this.eye) * Math.min(1, dt * 12);
     const leanTarget = this.ziplining ? 0 : ((input.down('KeyE') ? 1 : 0) - (input.down('KeyQ') ? 1 : 0)) * 0.45;
@@ -286,9 +287,12 @@ export class Player {
       if (hit) effLean = sign * Math.max(0, hit.timeOfImpact - 0.22);
     }
     this.leanOffset = effLean;
-    const bob = this.moving && this.grounded ? Math.sin(performance.now() * (this.sprinting ? 0.012 : 0.008)) * 0.024 : 0;
+    const kb = 1 - Math.exp(-dt * 9); this.bobK += ((this.moving && this.grounded ? 0.024 : 0) - this.bobK) * kb; this.bobRate += ((this.sprinting ? 12 : 8) - this.bobRate) * kb; this.bobT += dt * this.bobRate;
+    const bob = Math.sin(this.bobT) * this.bobK;
+    // Kerbs and the physics skin nudge the feet by millimetres: the eyes glide over that, but keep up with real climbs and falls
+    const dy = this.pos.y - this.eyeY; this.eyeY = Math.abs(dy) > 0.5 || !this.grounded ? this.pos.y : this.eyeY + dy * (1 - Math.exp(-dt * 18));
     this.camera.rotation.order = 'YXZ';
     this.camera.rotation.set(this.pitch + feel.shakePitch, this.yaw + feel.shakeYaw, -effLean * 0.34 + feel.shakeRoll);
-    this.camera.position.set(this.pos.x + cos * effLean, this.pos.y + this.eye + bob + feel.landDip, this.pos.z - sin * effLean);
+    this.camera.position.set(this.pos.x + cos * effLean, this.eyeY + this.eye + bob + feel.landDip, this.pos.z - sin * effLean);
   }
 }

@@ -65,6 +65,8 @@ export class Pickups {
     this.crates.push({ mesh: g, lid, pos: new THREE.Vector3(x, y + 0.5, z), loot, open: false, t: 0 });
   }
 
+  /** What `drop` creates, for the loading-time warm-up. */
+  warmMeshes(): THREE.Object3D[] { return [buildGuardRifle(), buildGuardRifle(true), new THREE.Mesh(RING_GEO, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.58, side: THREE.DoubleSide, depthWrite: false }))]; }
   /** Role-specific enemy drop: Snipers drop SVD Dragunov, Officers drop Desert Eagle .50 + Medkit, Guards drop AKM! */
   drop(at: THREE.Vector3, rounds = 30, role: 'guard' | 'officer' | 'sniper' = 'guard') {
     const weapon: WeaponId = role === 'sniper' ? 'sniper' : role === 'officer' ? 'deagle' : 'rifle';

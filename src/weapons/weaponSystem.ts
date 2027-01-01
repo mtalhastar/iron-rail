@@ -106,7 +106,7 @@ export class WeaponSystem {
   spreadNow = 0;
   holdingBreath = false; holdT = 0; breathCd = 0; private gasp = false;
   consumeGasp() { const g = this.gasp; this.gasp = false; return g; }
-  private swayX = 0; private swayY = 0; private bobT = 0; private driftX = 0; private driftY = 0;
+  private swayX = 0; private swayY = 0; private turnX = 0; private turnY = 0; private moveK = 0; private bobRate = 8.5; private idleT = 0; private bobT = 0; private driftX = 0; private driftY = 0;
 
   onBlast?: (amount: number) => void;
   onFlash?: (pos: THREE.Vector3, color: number, intensity: number, dist: number, dur?: number) => void;
@@ -680,6 +680,9 @@ export class WeaponSystem {
     this.viewKick = 0.025;
   }
 
+  /** What throwing and blowing up creates, for the loading-time warm-up. */
+  warmMeshes(): THREE.Object3D[] { return [new THREE.Mesh(LURE_GEO, LURE_MAT), new THREE.Mesh(GRENADE_GEO, GRENADE_MAT), new THREE.Mesh(BLAST_GEO, new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0.9 }))]; }
+
   private throwGrenade() {
     const dir = new THREE.Vector3(0, 0.25, -1).applyQuaternion(this.camera.quaternion).normalize();
     const mesh = new THREE.Mesh(GRENADE_GEO, GRENADE_MAT); this.scene.add(mesh);
@@ -1094,7 +1097,7 @@ export class WeaponSystem {
     m.position.lerpVectors(this.hipV, r.aimPos, adsK);
     m.position.z += this.viewKick * (1 - this.ads * 0.35);
     m.position.y += this.kickPitch * 0.055 * (1 - this.ads * 0.55);
-    const swap = Math.max(0, this.switchT) / 0.3;
+    const sw = Math.min(1, Math.max(0, this.switchT) / 0.3), swap = sw * sw * (3 - 2 * sw);
     const slash = this.slashT > 0 ? Math.sin((1 - this.slashT / 0.36) * Math.PI) : 0;
     if (this.slashT > 0) {
       this.slashT = Math.max(0, this.slashT - dt);
@@ -1116,15 +1119,18 @@ export class WeaponSystem {
     m.position.y -= swap * 0.24 + (this.w.id !== 'knife' ? slash * 0.22 : 0);
     m.rotation.x = this.kickPitch * (1 - this.ads * 0.42) + this.viewKick * 0.8 - swap * 0.35;
 
-    const k = Math.min(1, dt * 9);
-    this.swayX += (clampSway(-input.dx * 0.0008) - this.swayX) * k;
-    this.swayY += (clampSway(input.dy * 0.0008) - this.swayY) * k;
+    // Mouse counts per frame are lumpy: turn them into a speed, smooth that, then let the gun trail it (two stages = no visible steps)
+    const perFrame = 0.0008 / (60 * Math.max(dt, 0.004)), k1 = 1 - Math.exp(-dt * 22), k = 1 - Math.exp(-dt * 13);
+    this.turnX += (clampSway(-input.dx * perFrame) - this.turnX) * k1; this.turnY += (clampSway(input.dy * perFrame) - this.turnY) * k1;
+    this.swayX += (this.turnX - this.swayX) * k; this.swayY += (this.turnY - this.swayY) * k;
     const moving = this.player.moving && !this.player.climbing;
-    if (moving) this.bobT += dt * (this.player.sprinting ? 12.5 : this.player.stance === 'stand' ? 8.5 : 6);
-    const bamp = (moving ? (this.player.sprinting ? 0.022 : 0.01) : 0.0022) * (1 - this.ads * 0.94);
+    // Bob size and pace ease in and out, so starting, stopping and sprinting never snap the gun to a new place
+    const kb = 1 - Math.exp(-dt * 9); this.moveK += ((moving ? (this.player.sprinting ? 0.022 : 0.01) : 0) - this.moveK) * kb;
+    this.bobRate += ((this.player.sprinting ? 12.5 : this.player.stance === 'stand' ? 8.5 : 6) - this.bobRate) * kb; this.bobT += dt * this.bobRate * Math.min(1, this.moveK / 0.006); this.idleT += dt;
+    const bamp = this.moveK * (1 - this.ads * 0.94), calm = 1 - Math.min(1, this.moveK / 0.01);
     const still = 1 - this.ads * 0.9;
     m.position.x += this.swayX * still + Math.cos(this.bobT) * bamp;
-    m.position.y += this.swayY * still - Math.abs(Math.sin(this.bobT)) * bamp * 0.8 + (moving ? 0 : Math.sin(performance.now() / 900) * 0.0018 * still);
+    m.position.y += this.swayY * still - (0.5 - 0.5 * Math.cos(this.bobT * 2)) * bamp * 0.8 + Math.sin(this.idleT * 1.11) * 0.0018 * still * calm;
     m.rotation.y = this.swayX * 1.5 * still;
     m.rotation.z = -this.swayX * 2.0 * still + Math.cos(this.bobT) * bamp * 1.5 + this.kickRoll;
 

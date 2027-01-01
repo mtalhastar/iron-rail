@@ -383,7 +383,7 @@ async function boot() {
 
   fresh(); paintMission(); probeScene(scene);
   await say('Compiling shaders…');
-  rend.compile(scene, camera);
+  rend.warmExtras = [...weapons.warmMeshes(), ...pickups.warmMeshes()]; rend.warm();
   await say('Ready'); status.style.display = 'none'; showMenu();
   if (new URLSearchParams(location.search).has('edit')) editor.toggle();
 
@@ -407,8 +407,9 @@ async function boot() {
 
   const bodyState = { exertion: 0, holding: false, gasp: false, health: 100, alive: true };
   let last = performance.now(), acc = 0, frames = 0, time = 0;
-  rend.gl.setAnimationLoop(() => {
-    const now = performance.now(), realDt = Math.min(0.05, (now - last) / 1000); last = now;
+  rend.gl.setAnimationLoop((now: number) => {
+    // `now` is the display's frame time. performance.now() also contains however late this callback ran, which made all motion jitter
+    const realDt = Math.min(0.05, Math.max(0.001, (now - last) / 1000)); last = now;
     const dt = feel.step(realDt);
     time += dt;
     const alive = player.health > 0, extracting = mission.extracting > 0;

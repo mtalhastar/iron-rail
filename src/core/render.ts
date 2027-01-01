@@ -173,7 +173,7 @@ export class Renderer {
   private lightPool: THREE.PointLight[] = [];
   private flashLight?: THREE.PointLight; private flashTimer = 0; private flashDur = 0.05; private flashPeak = 0;
   private dust?: THREE.Points; private dustArr?: Float32Array; private readonly DUST_N = 120;
-  private resScale = 1.0; private emaMs = 16.7; private drsAcc = 0; private drsGrace = 2.5;
+  private resScale = 1.0; private emaMs = 16.7; private drsAcc = 0; private drsGrace = 2.5; private drsCalm = 0; private drsHold = 10;
   private frameCount = 0; private lastShadowPos = new THREE.Vector3(1e9, 0, 1e9);
 
   // Camera velocity tracking for smooth shutter-normalized Motion Blur
@@ -332,7 +332,24 @@ export class Renderer {
     this.flashT = Math.max(0, this.flashT - dt); const k = this.flashT > 0 ? Math.max(0, Math.sin(this.flashT * 30)) * this.flashT * 1.7 * (feel.reduceFlash ? 0.25 : 1) : 0; u.flash.value = k; this.hemi.intensity = this.look.hemiI * (1 + k * 3);
   }
 
-  compile(scene: THREE.Scene, camera: THREE.Camera) { this.gl.compile(scene, camera); }
+  /** Objects the game only creates mid-action (grenade, dropped gun...). Kept alive so their shaders are never thrown away. */
+  warmExtras: THREE.Object3D[] = [];
+  /** Draw every hidden thing once through the real pipeline, so no shader, texture or mesh is first prepared in the middle of a fight.
+   *  `gl.compile` is not enough: it builds shaders for the screen, not for the post-processing buffers, and uploads nothing. */
+  warm() {
+    const hidden: THREE.Object3D[] = [], culled: THREE.Object3D[] = [], empty: THREE.InstancedMesh[] = [], lit = (o: THREE.Object3D) => { let l = false; o.traverse(c => { l ||= (c as THREE.Light).isLight; }); return l; };
+    for (const o of this.warmExtras) this.scene.add(o);
+    this.scene.traverse(o => {
+      if (!o.visible && !lit(o)) { hidden.push(o); o.visible = true; } // never touch lights: their number is part of every shader
+      if (o.frustumCulled) { culled.push(o); o.frustumCulled = false; }
+      const im = o as THREE.InstancedMesh; if (im.isInstancedMesh && im.count === 0) { empty.push(im); im.count = 1; }
+    });
+    this.gl.shadowMap.needsUpdate = true;
+    if (this.composer) this.composer.render(0.016); else this.gl.render(this.scene, this.camera);
+    for (const o of hidden) o.visible = false; for (const o of culled) o.frustumCulled = true; for (const o of empty) o.count = 0;
+    for (const o of this.warmExtras) this.scene.remove(o);
+    this.gl.shadowMap.needsUpdate = true;
+  }
 
   setLamps(lamps: LampSource[], spots: THREE.SpotLight[]) {
     this.lampSources = lamps; this.spotLights = spots;
@@ -439,6 +456,7 @@ export class Renderer {
     const next: Quality = q === 'auto' ? (isTouch ? 'low' : this.isNvidia ? 'ultra' : 'high') : q;
     if (next !== this.quality) { this.quality = next; this.applyQuality(); }
     this.fpsAcc = 0; this.fpsFrames = 0;
+    this.drsHold = 10; this.warm(); // a new preset means new shaders: build them now, not in the next fight
   }
   private fpsAcc = 0; private fpsFrames = 0; private grace = 3;
   autoTune(dt: number): Quality | null {
@@ -513,11 +531,13 @@ export class Renderer {
         this.drsAcc += dt;
         if (this.drsAcc >= 0.8) {
           this.drsAcc = 0;
+          // Every change reallocates all buffers (a hitch), so after stepping down stay there: creep back up only after a long calm spell
+          this.drsCalm = this.emaMs < 17.5 ? this.drsCalm + 0.8 : 0;
           if (this.emaMs > 24.5 && this.resScale > 0.62) {
-            this.resScale = Math.max(0.62, this.resScale - 0.08);
+            this.resScale = Math.max(0.62, this.resScale - 0.1); this.drsHold = Math.min(240, this.drsHold * 2); this.drsCalm = 0;
             this.applyResolution();
-          } else if (this.emaMs < 17.5 && this.resScale < 1.0) {
-            this.resScale = Math.min(1.0, this.resScale + 0.05);
+          } else if (this.drsCalm > this.drsHold && this.resScale < 1.0) {
+            this.resScale = Math.min(1.0, this.resScale + 0.1); this.drsCalm = 0;
             this.applyResolution();
           }
         }
@@ -586,7 +606,8 @@ export class Renderer {
     this.snap.applyMatrix4(this.lightRot);
     this.sun.position.copy(this.snap).add(this.sunOffset);
     this.sun.target.position.copy(this.snap);
-    if ((this.frameCount & 1) === 0 || this.lastShadowPos.distanceToSquared(focus) > 1 || this.frameCount < 4) {
+    // Alternating cheap and dear frames reads as judder, so the better presets redraw shadows every frame
+    if (this.quality === 'high' || this.quality === 'ultra' || (this.frameCount & 1) === 0 || this.lastShadowPos.distanceToSquared(focus) > 1 || this.frameCount < 4) {
       this.gl.shadowMap.needsUpdate = true;
       this.lastShadowPos.copy(focus);
     }
